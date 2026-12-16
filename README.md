@@ -10,20 +10,15 @@ You only need Docker on your machine. Node and Claude Code are installed in the 
 
 ## Setup
 
-1. Put `claude-box` somewhere on your PATH and make it executable:
+1. Run the install script from this repo. It copies `claude-box` to `~/.local/bin` and sets `CLAUDE_PROJECTS` (default `~/code`) in your shell's startup file. It supports Debian (and derivatives such as Ubuntu and Pop!_OS), RHEL and Fedora.
 
    ```bash
-   cp claude-box ~/.local/bin/
-   chmod +x ~/.local/bin/claude-box
+   ./install.sh
    ```
 
-2. Tell it where your projects live (the default is `~/code`):
+   Open a new shell afterwards, or run the `source` command the script prints.
 
-   ```bash
-   echo 'export CLAUDE_PROJECTS="$HOME/code"' >> ~/.bashrc
-   ```
-
-3. Copy the example `Dockerfile` into your project folder:
+2. Copy the example `Dockerfile` into your project folder:
 
    ```bash
    cp Dockerfile ~/code/my-project/
