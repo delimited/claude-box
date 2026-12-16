@@ -8,6 +8,10 @@ RUN apt-get update \
 # Claude Code itself (Node only ever lives in here)
 RUN npm install -g @anthropic-ai/claude-code
 
+# Claude can't update itself here (it is installed as root, runs as 'node'),
+# so don't let it try; 'claude-box update' rebuilds with the latest version
+ENV DISABLE_AUTOUPDATER=1
+
 # Keep Claude's login and user config inside the mounted project, not the image.
 # The project's own .claude folder (skills, commands, agents, settings) is
 # picked up as normal; this is just the user-level config. Keep it out of git.

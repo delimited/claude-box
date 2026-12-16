@@ -2,8 +2,8 @@
 # install.sh - does the Setup from README.md for the current user.
 #
 #   Step 1: copy claude-box to ~/.local/bin and make it executable, and put
-#           the default Dockerfile in ~/.config/claude-box/ (an edited copy
-#           already there is kept)
+#           the default Dockerfile in ~/.config/claude-box/ (an older
+#           default there is replaced; one you have edited is kept)
 #   Step 2: export CLAUDE_PROJECTS from the shell's startup file
 #
 # Usage: ./install.sh <projects-dir>
@@ -104,12 +104,21 @@ esac
 
 config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/claude-box
 dest_dockerfile=$config_dir/Dockerfile
+# A pristine copy of what was last installed tells an edited Dockerfile
+# (kept) from an old unedited default (replaced)
+orig_dockerfile=$config_dir/.Dockerfile.orig
 mkdir -p "$config_dir"
 if [[ ! -f $dest_dockerfile ]]; then
     install -m 0644 "$src_dockerfile" "$dest_dockerfile"
+    install -m 0644 "$src_dockerfile" "$orig_dockerfile"
     info "Installed the default Dockerfile to $dest_dockerfile"
 elif cmp -s "$src_dockerfile" "$dest_dockerfile"; then
+    install -m 0644 "$src_dockerfile" "$orig_dockerfile"
     info "Default Dockerfile in $dest_dockerfile is up to date"
+elif cmp -s "$dest_dockerfile" "$orig_dockerfile"; then
+    install -m 0644 "$src_dockerfile" "$dest_dockerfile"
+    install -m 0644 "$src_dockerfile" "$orig_dockerfile"
+    info "Updated the default Dockerfile in $dest_dockerfile"
 else
     warn "$dest_dockerfile differs from this repo's Dockerfile; keeping yours."
     echo "Compare them with: diff $dest_dockerfile $src_dockerfile"

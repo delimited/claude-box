@@ -13,6 +13,7 @@
 #   claude-box update [-f Dockerfile] [project]
 #                                       # full rebuild: latest Node base image
 #                                       # and latest Claude Code, then exit
+#   claude-box login                    # sign in once for every project
 #
 # Dockerfile, the first that exists: -f, then <project>/.claude-box/Dockerfile,
 # then the default $XDG_CONFIG_HOME/claude-box/Dockerfile (~/.config/...),
@@ -21,9 +22,13 @@
 # unless the Dockerfile has changed. Use 'update' to pull fresh versions.
 #
 # CLAUDE_PROJECTS sets the folder that holds your projects (default ~/code).
+# CLAUDE_BOX_VERBOSE=1 shows the build output, which is hidden unless the
+# build fails ('update' always shows it).
 set -euo pipefail
 
 PROJECTS_ROOT="${CLAUDE_PROJECTS:-$HOME/code}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/claude-box"
+TOKEN_FILE="$CONFIG_DIR/oauth-token"
 dockerfile=""
 target=""
 mode="run"
@@ -35,10 +40,9 @@ usage() {
 }
 
 # --- Command ---------------------------------------------------------------
-if [[ "${1:-}" == "update" ]]; then
-  mode="update"
-  shift
-fi
+case "${1:-}" in
+  update|login) mode="$1"; shift ;;
+esac
 
 # --- Options and project ---------------------------------------------------
 # Options may come before or after the project. After the project, the first
@@ -61,6 +65,11 @@ while [[ $# -gt 0 ]]; do
 done
 target="${target:-.}"
 
+if [[ "$mode" == "login" && ! ( -t 0 && -t 1 ) ]]; then
+  echo "login needs a terminal" >&2
+  exit 1
+fi
+
 if [[ -d "$target" ]]; then
   project_dir="$(cd "$target" && pwd)"
 else
@@ -78,7 +87,7 @@ name="$(basename "$project_dir")"
 # --- Dockerfile ------------------------------------------------------------
 # The project's own Dockerfile (if any) is for the project's app, so it is
 # never used unless passed with -f.
-default_dockerfile="${XDG_CONFIG_HOME:-$HOME/.config}/claude-box/Dockerfile"
+default_dockerfile="$CONFIG_DIR/Dockerfile"
 override_dockerfile="$project_dir/.claude-box/Dockerfile"
 
 if [[ -z "$dockerfile" ]]; then
@@ -144,8 +153,69 @@ if [[ "$mode" == "update" ]]; then
   exit 0
 fi
 
+# Build output is hidden unless the build fails, or CLAUDE_BOX_VERBOSE is set
 echo "Building $image from $dockerfile ..."
-build
+if [[ -n "${CLAUDE_BOX_VERBOSE:-}" ]]; then
+  build
+elif ! build_log="$(build 2>&1)"; then
+  printf '%s\n' "$build_log" >&2
+  echo "Build failed." >&2
+  exit 1
+fi
+
+# --- Login -----------------------------------------------------------------
+# 'claude setup-token' signs in and prints a long-lived token, but only to the
+# terminal. The session is recorded with 'script' so the token can be picked
+# out of it and saved on the host; every project is then handed it, so each
+# one is already signed in. The recording sits in a private temporary folder
+# and is deleted on exit. If the token can't be found, you're asked to paste
+# it instead. Nothing is mounted: the sign-in leaves no files in any project.
+
+# Pull the token out of a terminal recording: drop escape codes, then all
+# whitespace (a long token can be wrapped over several lines), and take what
+# sits between setup-token's own labels. Prints nothing if they aren't found,
+# rather than risk saving part of a wrapped token.
+extract_token() {
+  local text
+  # LC_ALL=C: byte-wise, or a UTF-8 locale won't match the escape byte
+  text="$(LC_ALL=C sed -E $'s/\x1b\\[[0-9;?]*[ -/]*[@-~]//g; s/\x1b\\][^\x07]*\x07//g; s/\x1b[()][A-Z0-9]//g' "$1" | tr -d '\r')"
+  printf '%s' "$text" | tr -d '[:space:]' \
+    | sed -nE 's/.*\(validfor1year\):(sk-ant-[A-Za-z0-9_-]+)Storethistoken.*/\1/p'
+}
+
+if [[ "$mode" == "login" ]]; then
+  login_cmd=(docker run -it --rm -e CLAUDE_CONFIG_DIR=/tmp/claude-login "$image" setup-token)
+  token=""
+  if command -v script >/dev/null 2>&1; then
+    rec_dir="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/claude-box-login.XXXXXX")"
+    trap 'rm -rf "$rec_dir"' EXIT
+    if ! script -q -e -c "$(printf '%q ' "${login_cmd[@]}")" "$rec_dir/session"; then
+      echo "Sign-in did not finish; nothing saved." >&2
+      exit 1
+    fi
+    token="$(extract_token "$rec_dir/session")"
+    rm -rf "$rec_dir"
+  else
+    "${login_cmd[@]}"
+  fi
+
+  echo
+  if [[ -z "$token" ]]; then
+    echo "Couldn't pick the token out of the sign-in output."
+    read -rsp "Paste the token it printed (input is hidden): " token
+    echo
+    token="${token//[[:space:]]/}"
+    [[ -n "$token" ]] || { echo "No token given; nothing saved." >&2; exit 1; }
+  fi
+
+  mkdir -p "$CONFIG_DIR"
+  (umask 077 && printf '%s\n' "$token" > "$TOKEN_FILE.tmp")
+  mv "$TOKEN_FILE.tmp" "$TOKEN_FILE"
+  echo "Signed in. The token is saved in $TOKEN_FILE (readable only by you)."
+  echo "Every project now starts signed in; you don't need to export anything."
+  echo "To sign out, delete that file."
+  exit 0
+fi
 
 # --- Prepare project -------------------------------------------------------
 # Login/user config lives in the project. A .gitignore inside the folder keeps
@@ -159,9 +229,39 @@ mkdir -p "$project_dir/.claude-user"
 tty_flags=(-i)
 [[ -t 0 && -t 1 ]] && tty_flags+=(-t)
 
+env_flags=()
+
+# Shared sign-in from 'claude-box login'. A token already in the environment
+# wins. -e NAME passes the value from this environment, so it never shows up
+# on the docker command line.
+if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" && -r "$TOKEN_FILE" ]]; then
+  CLAUDE_CODE_OAUTH_TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
+fi
+if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+  export CLAUDE_CODE_OAUTH_TOKEN
+  env_flags+=(-e CLAUDE_CODE_OAUTH_TOKEN)
+fi
+
+# Your git identity, as git on the host would use it for this project (its
+# own config first, then your global config), so commits made in the
+# container are yours. GIT_* variables already set here win.
+git_name="" git_email=""
+if command -v git >/dev/null 2>&1; then
+  git_name="$(git -C "$project_dir" config --get user.name 2>/dev/null || true)"
+  git_email="$(git -C "$project_dir" config --get user.email 2>/dev/null || true)"
+fi
+for who in AUTHOR COMMITTER; do
+  for var in "GIT_${who}_NAME:$git_name" "GIT_${who}_EMAIL:$git_email"; do
+    key="${var%%:*}" fallback="${var#*:}"
+    value="${!key:-$fallback}"
+    [[ -n "$value" ]] && env_flags+=(-e "$key=$value")
+  done
+done
+
 # The PID keeps container names unique, so a project can have two sessions
 exec docker run "${tty_flags[@]}" --rm \
   --name "claude-$safe-$$" \
   --hostname "claude-${safe:0:50}" \
   -v "$project_dir":/workspace \
+  "${env_flags[@]}" \
   "$image" "$@"

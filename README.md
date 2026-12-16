@@ -16,7 +16,15 @@ Run the install script, passing the folder that holds your projects:
 ./install.sh ~/code
 ```
 
-It copies `claude-box` to `~/.local/bin`, puts the default `Dockerfile` in `~/.config/claude-box/`, and sets `CLAUDE_PROJECTS` in your shell's startup file. Run it again to change the folder. Then open a new shell, or run the `source` command it prints.
+It copies `claude-box` to `~/.local/bin`, puts the default `Dockerfile` in `~/.config/claude-box/`, and sets `CLAUDE_PROJECTS` in your shell's startup file. Run it again to change the folder or to get a newer default `Dockerfile`. Then open a new shell, or run the `source` command it prints.
+
+Then sign in once, for every project:
+
+```bash
+claude-box login
+```
+
+It runs `claude setup-token` in the container and saves the token it prints in `~/.config/claude-box/oauth-token`, readable only by you. There's nothing to copy or export: `claude-box` passes the token to every project itself. If it can't find the token in the output, it asks you to paste it. Delete the file to sign out, or revoke the token at claude.ai/settings/claude-code. You can skip this step and sign in per project instead.
 
 ## Run it
 
@@ -25,7 +33,6 @@ claude-box my-project
 ```
 
 The script builds the image, then starts Claude with your project mounted at `/workspace`.
-The first time you run it, sign in when Claude asks.
 
 ### Other ways to run it
 
@@ -38,6 +45,8 @@ The first time you run it, sign in when Claude asks.
 | `claude-box my-project -- --continue` | Passes everything after `--` to Claude |
 | `claude-box -- --continue` | The same, for the current folder |
 | `claude-box update my-project` | Rebuilds the image with the latest Node and Claude Code, then exits |
+| `claude-box login` | Signs in once for every project |
+| `CLAUDE_BOX_VERBOSE=1 claude-box my-project` | Shows the build output, which is otherwise hidden unless the build fails |
 
 `claude-box -h` shows the full usage.
 
@@ -49,16 +58,17 @@ The first one that exists:
 2. `.claude-box/Dockerfile` in the project, to add tools for one project
 3. `~/.config/claude-box/Dockerfile`, the default for every project
 
-A project's own `Dockerfile` is never used, because it usually builds the project's app. If you set up a project before `.claude-box/` existed, move its claude-box `Dockerfile` to `.claude-box/Dockerfile`; the script prints a note when it spots one. To change the default for every project, edit the copy in `~/.config/claude-box/`. Running `install.sh` again keeps your edits.
+A project's own `Dockerfile` is never used, because it usually builds the project's app. If you set up a project before `.claude-box/` existed, move its claude-box `Dockerfile` to `.claude-box/Dockerfile`; the script prints a note when it spots one. To change the default for every project, edit the copy in `~/.config/claude-box/`. Running `install.sh` again keeps your edits; an unedited default is replaced with the newer one.
 
 ## Good to know
 
 - **Claude sees only the project folder on disk.** Nothing else on your machine is mounted. It does have full network access, and it can read and write the project's `.git`, including any tokens stored in its remote URLs.
-- **Your login is stored in the project**, in `.claude-user/`. That folder holds its own `.gitignore`, so git ignores it without changes to your `.gitignore`. Don't copy it anywhere you wouldn't put a password.
-- **You sign in once per project**, because each project keeps its own login.
+- **Claude's settings and history are stored in the project**, in `.claude-user/`. That folder holds its own `.gitignore`, so git ignores it without changes to your `.gitignore`. If you didn't run `claude-box login`, it holds that project's login too, so don't copy it anywhere you wouldn't put a password.
+- **Signing in:** after `claude-box login`, every project starts signed in. The token is passed to the container as `CLAUDE_CODE_OAUTH_TOKEN`; one already set in your environment takes priority. Claude may still ask a first-run question, such as a theme, once per project.
+- **Commits are yours.** Your git name and email (the project's git config, else your global one) are passed in, so Claude can commit without asking who you are. `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables you set take priority.
 - **Project skills come along.** Anything in the project's `.claude/` folder (skills, commands, agents, settings) works as normal. Personal skills in `~/.claude` don't.
 - **Files stay owned by you.** The image is built with your UID and GID, so files Claude writes belong to you.
 - **The image rebuilds on every run.** With Docker's cache this takes a second or two unless the Dockerfile has changed. The Dockerfile's own folder is the build context, so it can `COPY` files next to it, and the rest of the project is never sent to Docker.
-- **`update`** pulls the newest Node base image, reinstalls the latest Claude Code and removes the project's previous image. It takes `-f` too.
+- **`update`** pulls the newest Node base image, reinstalls the latest Claude Code and removes the project's previous image. It takes `-f` too. Claude's own auto-updater is switched off in the default image, because it can't update itself there.
 - **Each project gets its own image**, named after the folder plus a hash of its path. You can run several sessions on one project at once.
-- **If a project is actually called `update`**, use its path instead, e.g. `claude-box ./update`.
+- **If a project is actually called `update` or `login`**, use its path instead, e.g. `claude-box ./update`.
