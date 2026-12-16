@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Build and run Claude Code in a container, confined to one project folder.
+#
+# Usage:
+#   claude-box [-f path/to/Dockerfile] [project] [-- claude args...]
+#
+#   claude-box                          # current folder, its Dockerfile
+#   claude-box my-project               # $CLAUDE_PROJECTS/my-project, its Dockerfile
+#   claude-box -f ~/docker/claude/Dockerfile my-project
+#   claude-box my-project -- --continue # anything after -- goes to claude
+#
+#   claude-box update [-f Dockerfile] [project]
+#                                       # full rebuild: latest Node base image
+#                                       # and latest Claude Code, then exit
+#
+# Dockerfile: -f if given, otherwise <project>/Dockerfile.
+# The image is (re)built every run; Docker's cache makes that quick
+# unless the Dockerfile has changed. Use 'update' to pull fresh versions.
+#
+# Set CLAUDE_PROJECTS once (e.g. in your shell profile via Ansible);
+# it defaults to ~/code.
+set -euo pipefail
+
+PROJECTS_ROOT="${CLAUDE_PROJECTS:-$HOME/code}"
+dockerfile=""
+mode="run"
+
+usage() {
+  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+# --- Command ---------------------------------------------------------------
+if [[ "${1:-}" == "update" ]]; then
+  mode="update"
+  shift
+fi
+
+# --- Options ---------------------------------------------------------------
+while getopts ":f:h" opt; do
+  case "$opt" in
+    f) dockerfile="$OPTARG" ;;
+    h) usage 0 ;;
+    :) echo "-$OPTARG needs a path to a Dockerfile" >&2; exit 1 ;;
+    \?) echo "Unknown option: -$OPTARG" >&2; usage 1 ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+# --- Project folder --------------------------------------------------------
+target="."
+if [[ $# -gt 0 && "$1" != "--" ]]; then
+  target="$1"
+  shift
+fi
+[[ "${1:-}" == "--" ]] && shift
+
+if [[ -d "$target" ]]; then
+  project_dir="$(cd "$target" && pwd)"
+else
+  project_dir="$PROJECTS_ROOT/$target"
+fi
+
+if [[ ! -d "$project_dir" ]]; then
+  echo "No such project: $project_dir" >&2
+  exit 1
+fi
+
+name="$(basename "$project_dir")"
+
+# --- Dockerfile ------------------------------------------------------------
+if [[ -z "$dockerfile" ]]; then
+  dockerfile="$project_dir/Dockerfile"
+fi
+
+if [[ ! -f "$dockerfile" ]]; then
+  echo "No Dockerfile found at: $dockerfile" >&2
+  echo "Pass one with -f, or add a Dockerfile to the project." >&2
+  exit 1
+fi
+
+dockerfile="$(cd "$(dirname "$dockerfile")" && pwd)/$(basename "$dockerfile")"
+build_context="$(dirname "$dockerfile")"
+
+# Image name per project, lower-cased and safe for Docker tags
+image="claude-box-$(echo "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-/g')"
+
+# --- Build -----------------------------------------------------------------
+if [[ "$mode" == "update" ]]; then
+  # --pull fetches the newest Node base image; --no-cache re-runs every step,
+  # so npm installs the latest Claude Code
+  echo "Updating $image from $dockerfile (latest Node and Claude Code) ..."
+  docker build --pull --no-cache -t "$image" -f "$dockerfile" "$build_context"
+  docker image prune -f >/dev/null
+  echo "Updated $image."
+  exit 0
+fi
+
+echo "Building $image from $dockerfile ..."
+docker build -t "$image" -f "$dockerfile" "$build_context"
+
+# --- Prepare project -------------------------------------------------------
+# Login/user config lives in the project; make sure git never sees it
+mkdir -p "$project_dir/.claude-user"
+if [[ -d "$project_dir/.git" ]] && ! grep -qx '.claude-user/' "$project_dir/.gitignore" 2>/dev/null; then
+  echo '.claude-user/' >> "$project_dir/.gitignore"
+fi
+
+# --- Run -------------------------------------------------------------------
+exec docker run -it --rm \
+  --name "claude-$name" \
+  --hostname "claude-$name" \
+  -v "$project_dir":/workspace \
+  "$image" "$@"
