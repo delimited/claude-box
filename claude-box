@@ -8,6 +8,7 @@
 #   claude-box my-project               # $CLAUDE_PROJECTS/my-project, its Dockerfile
 #   claude-box -f ~/docker/claude/Dockerfile my-project
 #   claude-box my-project -- --continue # anything after -- goes to claude
+#   claude-box -- --continue            # same, for the current folder
 #
 #   claude-box update [-f Dockerfile] [project]
 #                                       # full rebuild: latest Node base image
@@ -17,16 +18,16 @@
 # The image is (re)built every run; Docker's cache makes that quick
 # unless the Dockerfile has changed. Use 'update' to pull fresh versions.
 #
-# Set CLAUDE_PROJECTS once (e.g. in your shell profile via Ansible);
-# it defaults to ~/code.
+# CLAUDE_PROJECTS sets the folder that holds your projects (default ~/code).
 set -euo pipefail
 
 PROJECTS_ROOT="${CLAUDE_PROJECTS:-$HOME/code}"
 dockerfile=""
+target=""
 mode="run"
 
 usage() {
-  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -36,24 +37,26 @@ if [[ "${1:-}" == "update" ]]; then
   shift
 fi
 
-# --- Options ---------------------------------------------------------------
-while getopts ":f:h" opt; do
-  case "$opt" in
-    f) dockerfile="$OPTARG" ;;
-    h) usage 0 ;;
-    :) echo "-$OPTARG needs a path to a Dockerfile" >&2; exit 1 ;;
-    \?) echo "Unknown option: -$OPTARG" >&2; usage 1 ;;
+# --- Options and project ---------------------------------------------------
+# Options may come before or after the project. After the project, the first
+# argument that isn't -f or -h starts Claude's own arguments; -- does too.
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -f)
+      [[ $# -ge 2 ]] || { echo "-f needs a path to a Dockerfile" >&2; exit 1; }
+      dockerfile="$2"; shift 2 ;;
+    -f?*) dockerfile="${1#-f}"; shift ;;
+    -h|--help) usage 0 ;;
+    --) shift; break ;;
+    -*)
+      [[ -n "$target" ]] && break
+      echo "Unknown option: $1" >&2; usage 1 ;;
+    *)
+      [[ -n "$target" ]] && break
+      target="$1"; shift ;;
   esac
 done
-shift $((OPTIND - 1))
-
-# --- Project folder --------------------------------------------------------
-target="."
-if [[ $# -gt 0 && "$1" != "--" ]]; then
-  target="$1"
-  shift
-fi
-[[ "${1:-}" == "--" ]] && shift
+target="${target:-.}"
 
 if [[ -d "$target" ]]; then
   project_dir="$(cd "$target" && pwd)"
@@ -65,6 +68,7 @@ if [[ ! -d "$project_dir" ]]; then
   echo "No such project: $project_dir" >&2
   exit 1
 fi
+project_dir="$(cd "$project_dir" && pwd)"
 
 name="$(basename "$project_dir")"
 
@@ -80,35 +84,64 @@ if [[ ! -f "$dockerfile" ]]; then
 fi
 
 dockerfile="$(cd "$(dirname "$dockerfile")" && pwd)/$(basename "$dockerfile")"
-build_context="$(dirname "$dockerfile")"
+dockerfile_dir="$(dirname "$dockerfile")"
 
-# Image name per project, lower-cased and safe for Docker tags
-image="claude-box-$(echo "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-/g')"
+# Names safe for Docker: lower-case, [a-z0-9_.-]. The image tag also carries a
+# short hash of the full path, so two projects with the same folder name
+# don't overwrite each other's image.
+safe="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-/g')"
+path_hash="$(printf '%s' "$project_dir" | cksum | cut -d' ' -f1)"
+image="claude-box-$safe-$path_hash"
 
 # --- Build -----------------------------------------------------------------
+# A Dockerfile inside the project is built with no context, so the project
+# (node_modules, .claude-user/ credentials, ...) is never sent to Docker.
+# A Dockerfile from elsewhere (-f) keeps its own folder as context, so it can
+# COPY files that sit next to it.
+# UID/GID make the container user match yours, so files stay owned by you.
+build_args=(--build-arg "UID=$(id -u)" --build-arg "GID=$(id -g)" -t "$image")
+
+build() {
+  if [[ "$dockerfile_dir" == "$project_dir" ]]; then
+    docker build "${build_args[@]}" "$@" - < "$dockerfile"
+  else
+    docker build "${build_args[@]}" "$@" -f "$dockerfile" "$dockerfile_dir"
+  fi
+}
+
 if [[ "$mode" == "update" ]]; then
   # --pull fetches the newest Node base image; --no-cache re-runs every step,
   # so npm installs the latest Claude Code
   echo "Updating $image from $dockerfile (latest Node and Claude Code) ..."
-  docker build --pull --no-cache -t "$image" -f "$dockerfile" "$build_context"
-  docker image prune -f >/dev/null
+  old_id="$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)"
+  build --pull --no-cache
+  new_id="$(docker image inspect -f '{{.Id}}' "$image")"
+  # Remove only this project's previous image, not every dangling image
+  if [[ -n "$old_id" && "$old_id" != "$new_id" ]]; then
+    docker image rm "$old_id" >/dev/null 2>&1 || true
+  fi
   echo "Updated $image."
   exit 0
 fi
 
 echo "Building $image from $dockerfile ..."
-docker build -t "$image" -f "$dockerfile" "$build_context"
+build
 
 # --- Prepare project -------------------------------------------------------
-# Login/user config lives in the project; make sure git never sees it
+# Login/user config lives in the project. A .gitignore inside the folder keeps
+# git away from it, with or without a repo yet, and without touching the
+# project's own .gitignore.
 mkdir -p "$project_dir/.claude-user"
-if [[ -d "$project_dir/.git" ]] && ! grep -qx '.claude-user/' "$project_dir/.gitignore" 2>/dev/null; then
-  echo '.claude-user/' >> "$project_dir/.gitignore"
-fi
+[[ -f "$project_dir/.claude-user/.gitignore" ]] || echo '*' > "$project_dir/.claude-user/.gitignore"
 
 # --- Run -------------------------------------------------------------------
-exec docker run -it --rm \
-  --name "claude-$name" \
-  --hostname "claude-$name" \
+# -t only with a terminal, so piping (e.g. -- -p "...") works too
+tty_flags=(-i)
+[[ -t 0 && -t 1 ]] && tty_flags+=(-t)
+
+# The PID keeps container names unique, so a project can have two sessions
+exec docker run "${tty_flags[@]}" --rm \
+  --name "claude-$safe-$$" \
+  --hostname "claude-${safe:0:50}" \
   -v "$project_dir":/workspace \
   "$image" "$@"

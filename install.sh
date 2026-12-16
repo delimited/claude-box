@@ -99,15 +99,6 @@ case :$PATH: in
 esac
 
 # --- Step 2: set CLAUDE_PROJECTS -------------------------------------------
-if [[ -z $rc ]]; then
-    warn "unsupported shell '$shell_name'; skipping step 2."
-    echo "Add this to your shell's startup file yourself:"
-    echo '  export CLAUDE_PROJECTS="$HOME"'
-    exit 0
-fi
-
-[[ -d $projects ]] || warn "$projects does not exist yet; create it before running claude-box."
-
 # Write $HOME-relative paths as $HOME so the line stays portable; escape the rest
 if [[ $projects == "$HOME" || $projects == "$HOME"/* ]]; then
     prefix='$HOME'
@@ -118,6 +109,15 @@ else
 fi
 rest=$(printf '%s' "$rest" | sed -e 's/[\\"$`]/\\&/g')
 export_line="export CLAUDE_PROJECTS=\"${prefix}${rest}\""
+
+if [[ -z $rc ]]; then
+    warn "unsupported shell '$shell_name'; skipping step 2."
+    echo "Add this to your shell's startup file yourself:"
+    echo "  $export_line"
+    exit 0
+fi
+
+[[ -d $projects ]] || warn "$projects does not exist yet; create it before running claude-box."
 
 info "Setting CLAUDE_PROJECTS in $rc"
 touch "$rc"

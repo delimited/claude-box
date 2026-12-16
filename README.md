@@ -1,30 +1,30 @@
 # claude-box
 
-Run Claude Code in a Docker container that can only see one project folder.
-You only need Docker on your machine. Node and Claude Code are installed in the container.
+Run Claude Code in a Docker container whose filesystem is one project folder.
+Node and Claude Code live in the container; your machine only needs Docker.
 
 ## What you need
 
-- Docker
+- Linux with Docker (the installer supports Debian and derivatives such as Ubuntu and Pop!_OS, RHEL and Fedora)
 - A Claude account (you sign in the first time you run it)
 
 ## Setup
 
-1. Run the install script from this repo, passing the folder that holds your projects. It copies `claude-box` to `~/.local/bin` and sets `CLAUDE_PROJECTS` to that folder in your shell's startup file. It supports Debian (and derivatives such as Ubuntu and Pop!_OS), RHEL and Fedora.
+1. Run the install script, passing the folder that holds your projects:
 
    ```bash
    ./install.sh ~/code
    ```
 
-   The folder is required. Running the script again with a different folder replaces the old `CLAUDE_PROJECTS` value. If you run it without a folder, it exits with an error and changes nothing.
-
-   Open a new shell afterwards, or run the `source` command the script prints.
+   It copies `claude-box` to `~/.local/bin` and sets `CLAUDE_PROJECTS` in your shell's startup file. Run it again to change the folder. Then open a new shell, or run the `source` command it prints.
 
 2. Copy the example `Dockerfile` into your project folder:
 
    ```bash
    cp Dockerfile ~/code/my-project/
    ```
+
+   If the project already has a `Dockerfile` of its own, keep this one elsewhere and pass it with `-f` instead.
 
 ## Run it
 
@@ -40,19 +40,23 @@ The first time you run it, sign in when Claude asks.
 | Command | What it does |
 |---|---|
 | `claude-box` | Uses the current folder |
-| `claude-box my-project` | Uses `$CLAUDE_PROJECTS/my-project` |
+| `claude-box my-project` | Uses `$CLAUDE_PROJECTS/my-project` (default `~/code`) |
 | `claude-box ~/somewhere/repo` | Uses that path |
 | `claude-box -f ~/docker/Dockerfile my-project` | Uses a Dockerfile from somewhere else |
 | `claude-box my-project -- --continue` | Passes everything after `--` to Claude |
-| `claude-box update my-project` | Rebuilds the image with the latest Node and Claude Code |
+| `claude-box -- --continue` | The same, for the current folder |
+| `claude-box update my-project` | Rebuilds the image with the latest Node and Claude Code, then exits |
+
+`claude-box -h` shows the full usage.
 
 ## Good to know
 
-- **Claude can only see the project folder.** Nothing else on your machine is mounted.
-- **Your login is stored in the project**, in `.claude-user/`. The script adds that folder to `.gitignore` for you. Never commit it, because it holds your credentials.
+- **Claude sees only the project folder on disk.** Nothing else on your machine is mounted. It does have full network access, and it can read and write the project's `.git`, including any tokens stored in its remote URLs.
+- **Your login is stored in the project**, in `.claude-user/`. That folder holds its own `.gitignore`, so git ignores it without changes to your `.gitignore`. Don't copy it anywhere you wouldn't put a password.
 - **You sign in once per project**, because each project keeps its own login.
-- **Project skills come along for free.** Anything in the project's `.claude/` folder (skills, commands, agents, settings) works as normal. Personal skills in `~/.claude` don't come across.
-- **Files stay owned by you.** The container runs as UID 1000, which is usually your user on Linux. If your UID is different, run `id -u` to check it.
-- **The image rebuilds on every run.** Docker's cache makes this take a second or two, unless the Dockerfile has changed.
-- **To update Claude Code and Node**, run `claude-box update my-project`. It pulls the newest Node base image, reinstalls the latest Claude Code, and exits without starting Claude. It takes the same `-f` option.
+- **Project skills come along.** Anything in the project's `.claude/` folder (skills, commands, agents, settings) works as normal. Personal skills in `~/.claude` don't.
+- **Files stay owned by you.** The image is built with your UID and GID, so files Claude writes belong to you.
+- **The image rebuilds on every run.** A Dockerfile in the project is built without sending the project to Docker, so with Docker's cache this takes a second or two unless the Dockerfile has changed. A Dockerfile passed with `-f` uses its own folder as build context, so it can `COPY` files next to it.
+- **`update`** pulls the newest Node base image, reinstalls the latest Claude Code and removes the project's previous image. It takes `-f` too.
+- **Each project gets its own image**, named after the folder plus a hash of its path. You can run several sessions on one project at once.
 - **If a project is actually called `update`**, use its path instead, e.g. `claude-box ./update`.

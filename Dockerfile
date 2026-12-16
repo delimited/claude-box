@@ -13,8 +13,13 @@ RUN npm install -g @anthropic-ai/claude-code
 # picked up as normal; this is just the user-level config. Keep it out of git.
 ENV CLAUDE_CONFIG_DIR=/workspace/.claude-user
 
-# The 'node' user is UID 1000, which usually matches your Debian user,
+# Run as the 'node' user, renumbered to your UID/GID (claude-box passes them),
 # so files Claude writes in the mounted folder stay owned by you
+ARG UID=1000
+ARG GID=1000
+RUN groupmod -o -g "$GID" node \
+ && usermod -o -u "$UID" -g "$GID" node \
+ && chown -R node:node /home/node
 USER node
 WORKDIR /workspace
 
