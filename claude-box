@@ -14,6 +14,12 @@
 #                                       # full rebuild: latest Node base image
 #                                       # and latest Claude Code, then exit
 #   claude-box login                    # sign in once for every project
+#   claude-box shell [-f Dockerfile] [project] [-- bash args...]
+#                                       # bash in the box: joins a running
+#                                       # session, else starts a new container
+#   claude-box devcontainer [-f Dockerfile] [project]
+#                                       # write a VS Code dev container that
+#                                       # uses this project's claude-box image
 #
 # Dockerfile, the first that exists: -f, then <project>/.claude-box/Dockerfile,
 # then the default $XDG_CONFIG_HOME/claude-box/Dockerfile (~/.config/...),
@@ -41,7 +47,7 @@ usage() {
 
 # --- Command ---------------------------------------------------------------
 case "${1:-}" in
-  update|login) mode="$1"; shift ;;
+  update|login|shell|devcontainer) mode="$1"; shift ;;
 esac
 
 # --- Options and project ---------------------------------------------------
@@ -122,6 +128,21 @@ safe="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-
 path_hash="$(printf '%s' "$project_dir" | cksum | cut -d' ' -f1)"
 image="claude-box-$safe-$path_hash"
 
+# -t only with a terminal, so piping (e.g. -- -p "...") works too
+tty_flags=(-i)
+[[ -t 0 && -t 1 ]] && tty_flags+=(-t)
+
+# --- Shell: join a running session -----------------------------------------
+# Containers started by claude-box carry a label naming their project, so a
+# shell can join one that is already running, with its processes and files.
+if [[ "$mode" == "shell" ]]; then
+  running="$(docker ps -q --filter "label=claude-box.project=$project_dir" | head -n 1)"
+  if [[ -n "$running" ]]; then
+    echo "Joining the running claude-box session for $name ..." >&2
+    exec docker exec "${tty_flags[@]}" -w /workspace "$running" bash "$@"
+  fi
+fi
+
 # --- Build -----------------------------------------------------------------
 # A Dockerfile keeps its own folder as build context, so it can COPY files
 # that sit next to it. One passed with -f straight from the project folder is
@@ -161,6 +182,52 @@ elif ! build_log="$(build 2>&1)"; then
   printf '%s\n' "$build_log" >&2
   echo "Build failed." >&2
   exit 1
+fi
+
+# --- Dev container ---------------------------------------------------------
+# Writes .devcontainer/claude-box/devcontainer.json, which VS Code offers as
+# "claude-box" under "Dev Containers: Reopen in Container". It uses the image
+# just built, so VS Code, its terminal and Claude share one toolchain, and it
+# sits in its own subfolder so a project's own .devcontainer is left alone.
+# The file names this machine's image and paths, so git ignores it.
+# ~/.config/claude-box is mounted read-only at /run/claude-box, where the
+# default image's shells pick up the token from 'claude-box login'.
+json_string() {
+  local v="$1"
+  v="${v//\\/\\\\}"
+  v="${v//\"/\\\"}"
+  printf '"%s"' "$v"
+}
+
+if [[ "$mode" == "devcontainer" ]]; then
+  dc_dir="$project_dir/.devcontainer/claude-box"
+  mkdir -p "$dc_dir" "$CONFIG_DIR"
+  [[ -f "$dc_dir/.gitignore" ]] || echo '*' > "$dc_dir/.gitignore"
+  cat > "$dc_dir/devcontainer.json" <<JSON
+{
+  // Written by 'claude-box devcontainer'; edits here are overwritten. After a
+  // Dockerfile change, run claude-box (it rebuilds this image), then use
+  // "Dev Containers: Rebuild Container". Run it again if the project moves.
+  "name": $(json_string "claude-box: $name"),
+  "image": $(json_string "$image"),
+  "overrideCommand": true,
+  "remoteUser": "node",
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=\${localWorkspaceFolder},target=/workspace,type=bind",
+  "mounts": [
+    $(json_string "source=$CONFIG_DIR,target=/run/claude-box,type=bind,readonly")
+  ],
+  "customizations": {
+    "vscode": {
+      "extensions": ["anthropic.claude-code"]
+    }
+  }
+}
+JSON
+  echo "Wrote $dc_dir/devcontainer.json"
+  echo "In VS Code, open $project_dir, run \"Dev Containers: Reopen in Container\""
+  echo "and pick \"claude-box: $name\". The image is ready, so there's nothing to build."
+  exit 0
 fi
 
 # --- Login -----------------------------------------------------------------
@@ -225,10 +292,6 @@ mkdir -p "$project_dir/.claude-user"
 [[ -f "$project_dir/.claude-user/.gitignore" ]] || echo '*' > "$project_dir/.claude-user/.gitignore"
 
 # --- Run -------------------------------------------------------------------
-# -t only with a terminal, so piping (e.g. -- -p "...") works too
-tty_flags=(-i)
-[[ -t 0 && -t 1 ]] && tty_flags+=(-t)
-
 env_flags=()
 
 # Shared sign-in from 'claude-box login'. A token already in the environment
@@ -258,10 +321,16 @@ for who in AUTHOR COMMITTER; do
   done
 done
 
-# The PID keeps container names unique, so a project can have two sessions
+# 'shell' runs bash instead of Claude, with everything else the same
+entry_flags=()
+[[ "$mode" == "shell" ]] && entry_flags=(--entrypoint bash)
+
+# The PID keeps container names unique, so a project can have two sessions.
+# The label lets 'claude-box shell' find a running session for this project.
 exec docker run "${tty_flags[@]}" --rm \
   --name "claude-$safe-$$" \
   --hostname "claude-${safe:0:50}" \
+  --label "claude-box.project=$project_dir" \
   -v "$project_dir":/workspace \
-  "${env_flags[@]}" \
+  "${env_flags[@]}" "${entry_flags[@]}" \
   "$image" "$@"
