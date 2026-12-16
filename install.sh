@@ -2,7 +2,10 @@
 # install.sh - does Setup steps 1 and 2 from README.md for the current user.
 #
 #   Step 1: copy claude-box to ~/.local/bin and make it executable
-#   Step 2: export CLAUDE_PROJECTS="$HOME/code" from the shell's startup file
+#   Step 2: export CLAUDE_PROJECTS from the shell's startup file
+#
+# Usage: ./install.sh <projects-dir>
+#   projects-dir  folder that holds your projects (required, e.g. ~/code)
 #
 # Supported: Debian and its derivatives (Ubuntu, Pop!_OS, Mint, ...),
 # RHEL and Fedora (and RHEL-based clones such as Rocky and Alma).
@@ -19,6 +22,33 @@ set -euo pipefail
 info() { printf '==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
+
+# --- Arguments -------------------------------------------------------------
+usage() {
+    echo "Usage: $0 <projects-dir>"
+    echo "  projects-dir  folder that holds your projects, e.g. ~/code (required)"
+}
+
+# Checked before anything is touched, so a missing argument changes nothing
+case ${1:-} in
+    -h|--help) usage; exit 0 ;;
+    "")
+        usage >&2
+        echo "install.sh: projects-dir is required. Nothing was changed." >&2
+        exit 1 ;;
+esac
+[[ $# -le 1 ]] || { usage >&2; echo "install.sh: too many arguments. Nothing was changed." >&2; exit 1; }
+
+projects=$1
+case $projects in
+    "~")   projects=$HOME ;;
+    "~/"*) projects=$HOME/${projects#"~/"} ;;
+esac
+case $projects in
+    /*) ;;
+    *)  projects=$PWD/$projects ;;
+esac
+[[ $projects == / ]] || projects=${projects%/}
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 src="$script_dir/claude-box"
@@ -72,16 +102,38 @@ esac
 if [[ -z $rc ]]; then
     warn "unsupported shell '$shell_name'; skipping step 2."
     echo "Add this to your shell's startup file yourself:"
-    echo '  export CLAUDE_PROJECTS="$HOME/code"'
+    echo '  export CLAUDE_PROJECTS="$HOME"'
     exit 0
 fi
 
+[[ -d $projects ]] || warn "$projects does not exist yet; create it before running claude-box."
+
+# Write $HOME-relative paths as $HOME so the line stays portable; escape the rest
+if [[ $projects == "$HOME" || $projects == "$HOME"/* ]]; then
+    prefix='$HOME'
+    rest=${projects#"$HOME"}
+else
+    prefix=
+    rest=$projects
+fi
+rest=$(printf '%s' "$rest" | sed -e 's/[\\"$`]/\\&/g')
+export_line="export CLAUDE_PROJECTS=\"${prefix}${rest}\""
+
 info "Setting CLAUDE_PROJECTS in $rc"
 touch "$rc"
-if grep -qE '^[[:space:]]*(export[[:space:]]+)?CLAUDE_PROJECTS=' "$rc"; then
-    info "CLAUDE_PROJECTS is already set in $rc; leaving it unchanged"
+pattern='^[[:space:]]*(export[[:space:]]+)?CLAUDE_PROJECTS='
+if grep -qE "$pattern" "$rc"; then
+    # Overwrite the first existing line in place and drop any duplicates.
+    # ENVIRON keeps the backslashes in export_line intact.
+    tmp=$(mktemp "$rc.XXXXXX")
+    new="$export_line" awk -v pat="$pattern" '
+        $0 ~ pat { if (!done) print ENVIRON["new"]; done = 1; next }
+        { print }' "$rc" > "$tmp"
+    cat "$tmp" > "$rc"
+    rm -f "$tmp"
+    info "Replaced the existing CLAUDE_PROJECTS line in $rc"
 else
-    printf '\nexport CLAUDE_PROJECTS="$HOME/code"\n' >> "$rc"
+    printf '\n%s\n' "$export_line" >> "$rc"
 fi
 
 # For bash, check that the login profile reads .bashrc, so login shells pick it up too

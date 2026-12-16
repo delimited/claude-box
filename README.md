@@ -10,11 +10,13 @@ You only need Docker on your machine. Node and Claude Code are installed in the 
 
 ## Setup
 
-1. Run the install script from this repo. It copies `claude-box` to `~/.local/bin` and sets `CLAUDE_PROJECTS` (default `~/code`) in your shell's startup file. It supports Debian (and derivatives such as Ubuntu and Pop!_OS), RHEL and Fedora.
+1. Run the install script from this repo, passing the folder that holds your projects. It copies `claude-box` to `~/.local/bin` and sets `CLAUDE_PROJECTS` to that folder in your shell's startup file. It supports Debian (and derivatives such as Ubuntu and Pop!_OS), RHEL and Fedora.
 
    ```bash
-   ./install.sh
+   ./install.sh ~/code
    ```
+
+   The folder is required. Running the script again with a different folder replaces the old `CLAUDE_PROJECTS` value. If you run it without a folder, it exits with an error and changes nothing.
 
    Open a new shell afterwards, or run the `source` command the script prints.
 
