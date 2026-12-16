@@ -49,6 +49,9 @@ The script builds the image, then starts Claude with your project mounted at `/w
 | `claude-box shell my-project` | Opens bash in the box; joins the project's running session if there is one |
 | `claude-box shell my-project -- -c "npm test"` | Runs a command in the box |
 | `claude-box devcontainer my-project` | Sets the project up to open in VS Code inside the box |
+| `claude-box list` | Lists claude-box images: project, size, age and running sessions |
+| `claude-box clean my-project` | Removes that project's image; it rebuilds on the next run |
+| `claude-box clean` | Removes all claude-box images, after asking (`-y` skips the question) |
 | `CLAUDE_BOX_VERBOSE=1 claude-box my-project` | Shows the build output, which is otherwise hidden unless the build fails |
 
 `claude-box -h` shows the full usage.
@@ -88,4 +91,5 @@ This builds the project's image and writes `.devcontainer/claude-box/devcontaine
 - **The image rebuilds on every run.** With Docker's cache this takes a second or two unless the Dockerfile has changed. The Dockerfile's own folder is the build context, so it can `COPY` files next to it, and the rest of the project is never sent to Docker.
 - **`update`** pulls the newest Node base image, reinstalls the latest Claude Code and removes the project's previous image. It takes `-f` too. Claude's own auto-updater is switched off in the default image, because it can't update itself there.
 - **Each project gets its own image**, named after the folder plus a hash of its path. You can run several sessions on one project at once.
-- **If a project is actually called `update`, `login`, `shell` or `devcontainer`**, use its path instead, e.g. `claude-box ./update`.
+- **Cleaning up:** `claude-box list` marks images whose project folder is gone, images built before claude-box labelled them with their project, and untagged leftovers from earlier rebuilds. `clean` removes images and nothing else: it skips any image a session is using, and leaves `.claude-user/` folders alone. You can clean a project whose folder you've already deleted, by name or path.
+- **If a project is actually called `update`, `login`, `shell`, `devcontainer`, `list` or `clean`**, use its path instead, e.g. `claude-box ./update`.

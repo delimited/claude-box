@@ -20,6 +20,10 @@
 #   claude-box devcontainer [-f Dockerfile] [project]
 #                                       # write a VS Code dev container that
 #                                       # uses this project's claude-box image
+#   claude-box list                     # show claude-box images and projects
+#   claude-box clean [-y] [project]     # remove one project's image, or all
+#                                       # claude-box images (asks first
+#                                       # unless -y); they rebuild on next run
 #
 # Dockerfile, the first that exists: -f, then <project>/.claude-box/Dockerfile,
 # then the default $XDG_CONFIG_HOME/claude-box/Dockerfile (~/.config/...),
@@ -38,6 +42,7 @@ TOKEN_FILE="$CONFIG_DIR/oauth-token"
 dockerfile=""
 target=""
 mode="run"
+assume_yes=""
 
 usage() {
   # The header comment, up to the first line that isn't a comment
@@ -47,7 +52,7 @@ usage() {
 
 # --- Command ---------------------------------------------------------------
 case "${1:-}" in
-  update|login|shell|devcontainer) mode="$1"; shift ;;
+  update|login|shell|devcontainer|list|clean) mode="$1"; shift ;;
 esac
 
 # --- Options and project ---------------------------------------------------
@@ -60,6 +65,9 @@ while [[ $# -gt 0 ]]; do
       dockerfile="$2"; shift 2 ;;
     -f?*) dockerfile="${1#-f}"; shift ;;
     -h|--help) usage 0 ;;
+    -y|--yes)
+      [[ "$mode" == "clean" ]] || { echo "-y only goes with clean" >&2; exit 1; }
+      assume_yes=1; shift ;;
     --) shift; break ;;
     -*)
       [[ -n "$target" ]] && break
@@ -69,11 +77,138 @@ while [[ $# -gt 0 ]]; do
       target="$1"; shift ;;
   esac
 done
+target_given="$target"
 target="${target:-.}"
 
 if [[ "$mode" == "login" && ! ( -t 0 && -t 1 ) ]]; then
   echo "login needs a terminal" >&2
   exit 1
+fi
+
+# --- List and clean --------------------------------------------------------
+# Images are labelled claude-box.project=<project folder> when built, so both
+# commands can tell which project each one belongs to. Images built before
+# the label existed show as "unknown project" until the project runs again.
+# Rebuilds leave the previous image untagged; those "leftover" images keep
+# the label, so they can be found and removed too.
+LABEL_KEY="claude-box.project"
+
+image_name_for() {  # the image claude-box builds for a project folder
+  local n safe_n
+  n="$(basename "$1")"
+  safe_n="$(printf '%s' "$n" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-/g')"
+  printf 'claude-box-%s-%s' "$safe_n" "$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
+}
+
+# Prints one line per image: reference<TAB>size<TAB>created<TAB>sessions<TAB>project note
+describe_image() {
+  local ref="$1" info id project size created sessions note
+  info="$(docker image inspect -f "{{.Id}}|{{index .Config.Labels \"$LABEL_KEY\"}}|{{.Size}}|{{.Created}}" "$ref" 2>/dev/null)" || return 0
+  IFS='|' read -r id project size created <<< "$info"
+  [[ "$project" == "<no value>" ]] && project=""
+  sessions="$(docker ps -q --filter "ancestor=$id" | wc -l | tr -d ' ')"
+  if command -v numfmt >/dev/null 2>&1; then
+    size="$(numfmt --to=iec --suffix=B "$size")"
+  fi
+  if [[ -z "$project" ]]; then
+    note="unknown project (built before labels)"
+  elif [[ ! -d "$project" ]]; then
+    note="$project (folder gone)"
+  else
+    note="$project"
+  fi
+  [[ "$ref" == sha256:* ]] && ref="<leftover ${id#sha256:}>" && ref="${ref:0:22}>"
+  [[ "$note" == "$HOME"/* ]] && note="~${note#"$HOME"}"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$ref" "$size" "${created%%T*}" "$sessions" "$note"
+}
+
+print_images() {  # a table of the given image references
+  local ref
+  printf '%-40s  %-7s  %-10s  %-8s  %s\n' IMAGE SIZE CREATED SESSIONS PROJECT
+  for ref in "$@"; do
+    describe_image "$ref"
+  done | while IFS=$'\t' read -r r sz cr se no; do
+    printf '%-40s  %-7s  %-10s  %-8s  %s\n' "$r" "$sz" "$cr" "$se" "$no"
+  done
+}
+
+# Tagged claude-box images, then untagged leftovers that carry the label.
+# With a project folder, only that project's.
+find_images() {
+  local dir="${1:-}" own
+  if [[ -n "$dir" ]]; then
+    own="$(image_name_for "$dir")"
+    docker images --format '{{.Repository}}' --filter "reference=$own" | sort -u
+    docker images --format '{{.Repository}}' --filter "label=$LABEL_KEY=$dir" \
+      | grep -v '^<none>$' | grep -vx "$own" | sort -u || true
+    docker images -q --no-trunc --filter dangling=true --filter "label=$LABEL_KEY=$dir" | sort -u
+  else
+    docker images --format '{{.Repository}}' --filter 'reference=claude-box-*' | sort -u
+    docker images -q --no-trunc --filter dangling=true --filter "label=$LABEL_KEY" | sort -u
+  fi
+}
+
+if [[ "$mode" == "list" ]]; then
+  mapfile -t refs < <(find_images)
+  if [[ ${#refs[@]} -eq 0 ]]; then
+    echo "No claude-box images."
+    exit 0
+  fi
+  print_images "${refs[@]}"
+  exit 0
+fi
+
+if [[ "$mode" == "clean" ]]; then
+  clean_dir=""
+  if [[ -n "$target_given" ]]; then
+    # The folder may be gone already; its image can still be removed
+    if [[ -d "$target_given" ]]; then
+      clean_dir="$(cd "$target_given" && pwd)"
+    elif [[ "$target_given" == */* || "$target_given" == .* ]]; then
+      [[ "$target_given" == /* ]] && clean_dir="$target_given" || clean_dir="$PWD/$target_given"
+      clean_dir="${clean_dir%/}"
+    elif [[ -d "$PROJECTS_ROOT/$target_given" ]]; then
+      clean_dir="$(cd "$PROJECTS_ROOT/$target_given" && pwd)"
+    else
+      clean_dir="$PROJECTS_ROOT/$target_given"
+    fi
+  fi
+
+  mapfile -t refs < <(find_images "$clean_dir")
+  if [[ ${#refs[@]} -eq 0 ]]; then
+    echo "Nothing to clean${clean_dir:+ for $clean_dir}."
+    exit 0
+  fi
+
+  print_images "${refs[@]}"
+  echo
+  # Removing every image asks first; one project's image doesn't, since it
+  # is rebuilt on that project's next run anyway
+  if [[ -z "$clean_dir" && -z "$assume_yes" ]]; then
+    if [[ ! -t 0 ]]; then
+      echo "Not removing anything without a terminal to ask; pass -y to confirm." >&2
+      exit 1
+    fi
+    read -rp "Remove these ${#refs[@]} images? They rebuild on each project's next run. [y/N] " answer
+    [[ "$answer" == [yY]* ]] || { echo "Nothing removed."; exit 0; }
+  fi
+
+  removed=0 kept=0
+  for ref in "${refs[@]}"; do
+    shown="$ref"; [[ "$ref" == sha256:* ]] && shown="leftover ${ref:7:12}"
+    if [[ -n "$(docker ps -q --filter "ancestor=$ref")" ]]; then
+      echo "Kept $shown: a session is using it."
+      kept=$((kept + 1))
+    elif err="$(docker image rm "$ref" 2>&1 >/dev/null)"; then
+      echo "Removed $shown"
+      removed=$((removed + 1))
+    else
+      echo "Kept $shown: ${err##*: }"
+      kept=$((kept + 1))
+    fi
+  done
+  echo "Removed $removed, kept $kept. Projects' .claude-user/ folders are untouched."
+  exit 0
 fi
 
 if [[ -d "$target" ]]; then
@@ -125,8 +260,7 @@ dockerfile_dir="$(dirname "$dockerfile")"
 # short hash of the full path, so two projects with the same folder name
 # don't overwrite each other's image.
 safe="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-/g')"
-path_hash="$(printf '%s' "$project_dir" | cksum | cut -d' ' -f1)"
-image="claude-box-$safe-$path_hash"
+image="$(image_name_for "$project_dir")"
 
 # -t only with a terminal, so piping (e.g. -- -p "...") works too
 tty_flags=(-i)
@@ -136,7 +270,7 @@ tty_flags=(-i)
 # Containers started by claude-box carry a label naming their project, so a
 # shell can join one that is already running, with its processes and files.
 if [[ "$mode" == "shell" ]]; then
-  running="$(docker ps -q --filter "label=claude-box.project=$project_dir" | head -n 1)"
+  running="$(docker ps -q --filter "label=$LABEL_KEY=$project_dir" | head -n 1)"
   if [[ -n "$running" ]]; then
     echo "Joining the running claude-box session for $name ..." >&2
     exec docker exec "${tty_flags[@]}" -w /workspace "$running" bash "$@"
@@ -149,7 +283,9 @@ fi
 # built with no context instead, so the project (node_modules, .claude-user/
 # credentials, ...) is never sent to Docker.
 # UID/GID make the container user match yours, so files stay owned by you.
-build_args=(--build-arg "UID=$(id -u)" --build-arg "GID=$(id -g)" -t "$image")
+# The label records which project the image is for ('list', 'clean').
+build_args=(--build-arg "UID=$(id -u)" --build-arg "GID=$(id -g)" -t "$image"
+            --label "$LABEL_KEY=$project_dir")
 
 build() {
   if [[ "$dockerfile_dir" == "$project_dir" ]]; then
@@ -330,7 +466,7 @@ entry_flags=()
 exec docker run "${tty_flags[@]}" --rm \
   --name "claude-$safe-$$" \
   --hostname "claude-${safe:0:50}" \
-  --label "claude-box.project=$project_dir" \
+  --label "$LABEL_KEY=$project_dir" \
   -v "$project_dir":/workspace \
   "${env_flags[@]}" "${entry_flags[@]}" \
   "$image" "$@"
