@@ -4,8 +4,8 @@
 # Usage:
 #   claude-box [-f path/to/Dockerfile] [project] [-- claude args...]
 #
-#   claude-box                          # current folder, its Dockerfile
-#   claude-box my-project               # $CLAUDE_PROJECTS/my-project, its Dockerfile
+#   claude-box                          # current folder
+#   claude-box my-project               # $CLAUDE_PROJECTS/my-project
 #   claude-box -f ~/docker/claude/Dockerfile my-project
 #   claude-box my-project -- --continue # anything after -- goes to claude
 #   claude-box -- --continue            # same, for the current folder
@@ -14,7 +14,9 @@
 #                                       # full rebuild: latest Node base image
 #                                       # and latest Claude Code, then exit
 #
-# Dockerfile: -f if given, otherwise <project>/Dockerfile.
+# Dockerfile, the first that exists: -f, then <project>/.claude-box/Dockerfile,
+# then the default $XDG_CONFIG_HOME/claude-box/Dockerfile (~/.config/...),
+# which install.sh puts there.
 # The image is (re)built every run; Docker's cache makes that quick
 # unless the Dockerfile has changed. Use 'update' to pull fresh versions.
 #
@@ -27,7 +29,8 @@ target=""
 mode="run"
 
 usage() {
-  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+  # The header comment, up to the first line that isn't a comment
+  awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -73,13 +76,30 @@ project_dir="$(cd "$project_dir" && pwd)"
 name="$(basename "$project_dir")"
 
 # --- Dockerfile ------------------------------------------------------------
+# The project's own Dockerfile (if any) is for the project's app, so it is
+# never used unless passed with -f.
+default_dockerfile="${XDG_CONFIG_HOME:-$HOME/.config}/claude-box/Dockerfile"
+override_dockerfile="$project_dir/.claude-box/Dockerfile"
+
 if [[ -z "$dockerfile" ]]; then
-  dockerfile="$project_dir/Dockerfile"
+  if [[ -f "$override_dockerfile" ]]; then
+    dockerfile="$override_dockerfile"
+  else
+    dockerfile="$default_dockerfile"
+    # Help projects set up before .claude-box/ existed
+    if grep -qs '@anthropic-ai/claude-code' "$project_dir/Dockerfile"; then
+      echo "Note: $project_dir/Dockerfile is no longer picked up on its own." >&2
+      echo "      Move it to .claude-box/Dockerfile to keep using it." >&2
+    fi
+  fi
 fi
 
 if [[ ! -f "$dockerfile" ]]; then
   echo "No Dockerfile found at: $dockerfile" >&2
-  echo "Pass one with -f, or add a Dockerfile to the project." >&2
+  if [[ "$dockerfile" == "$default_dockerfile" ]]; then
+    echo "Run install.sh to put the default there, add one at" >&2
+    echo "$override_dockerfile, or pass one with -f." >&2
+  fi
   exit 1
 fi
 
@@ -94,10 +114,10 @@ path_hash="$(printf '%s' "$project_dir" | cksum | cut -d' ' -f1)"
 image="claude-box-$safe-$path_hash"
 
 # --- Build -----------------------------------------------------------------
-# A Dockerfile inside the project is built with no context, so the project
-# (node_modules, .claude-user/ credentials, ...) is never sent to Docker.
-# A Dockerfile from elsewhere (-f) keeps its own folder as context, so it can
-# COPY files that sit next to it.
+# A Dockerfile keeps its own folder as build context, so it can COPY files
+# that sit next to it. One passed with -f straight from the project folder is
+# built with no context instead, so the project (node_modules, .claude-user/
+# credentials, ...) is never sent to Docker.
 # UID/GID make the container user match yours, so files stay owned by you.
 build_args=(--build-arg "UID=$(id -u)" --build-arg "GID=$(id -g)" -t "$image")
 

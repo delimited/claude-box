@@ -10,21 +10,13 @@ Node and Claude Code live in the container; your machine only needs Docker.
 
 ## Setup
 
-1. Run the install script, passing the folder that holds your projects:
+Run the install script, passing the folder that holds your projects:
 
-   ```bash
-   ./install.sh ~/code
-   ```
+```bash
+./install.sh ~/code
+```
 
-   It copies `claude-box` to `~/.local/bin` and sets `CLAUDE_PROJECTS` in your shell's startup file. Run it again to change the folder. Then open a new shell, or run the `source` command it prints.
-
-2. Copy the example `Dockerfile` into your project folder:
-
-   ```bash
-   cp Dockerfile ~/code/my-project/
-   ```
-
-   If the project already has a `Dockerfile` of its own, keep this one elsewhere and pass it with `-f` instead.
+It copies `claude-box` to `~/.local/bin`, puts the default `Dockerfile` in `~/.config/claude-box/`, and sets `CLAUDE_PROJECTS` in your shell's startup file. Run it again to change the folder. Then open a new shell, or run the `source` command it prints.
 
 ## Run it
 
@@ -42,12 +34,22 @@ The first time you run it, sign in when Claude asks.
 | `claude-box` | Uses the current folder |
 | `claude-box my-project` | Uses `$CLAUDE_PROJECTS/my-project` (default `~/code`) |
 | `claude-box ~/somewhere/repo` | Uses that path |
-| `claude-box -f ~/docker/Dockerfile my-project` | Uses a Dockerfile from somewhere else |
+| `claude-box -f ~/docker/Dockerfile my-project` | Uses that Dockerfile for this run |
 | `claude-box my-project -- --continue` | Passes everything after `--` to Claude |
 | `claude-box -- --continue` | The same, for the current folder |
 | `claude-box update my-project` | Rebuilds the image with the latest Node and Claude Code, then exits |
 
 `claude-box -h` shows the full usage.
+
+### Which Dockerfile is used
+
+The first one that exists:
+
+1. The one passed with `-f`
+2. `.claude-box/Dockerfile` in the project, to add tools for one project
+3. `~/.config/claude-box/Dockerfile`, the default for every project
+
+A project's own `Dockerfile` is never used, because it usually builds the project's app. If you set up a project before `.claude-box/` existed, move its claude-box `Dockerfile` to `.claude-box/Dockerfile`; the script prints a note when it spots one. To change the default for every project, edit the copy in `~/.config/claude-box/`. Running `install.sh` again keeps your edits.
 
 ## Good to know
 
@@ -56,7 +58,7 @@ The first time you run it, sign in when Claude asks.
 - **You sign in once per project**, because each project keeps its own login.
 - **Project skills come along.** Anything in the project's `.claude/` folder (skills, commands, agents, settings) works as normal. Personal skills in `~/.claude` don't.
 - **Files stay owned by you.** The image is built with your UID and GID, so files Claude writes belong to you.
-- **The image rebuilds on every run.** A Dockerfile in the project is built without sending the project to Docker, so with Docker's cache this takes a second or two unless the Dockerfile has changed. A Dockerfile passed with `-f` uses its own folder as build context, so it can `COPY` files next to it.
+- **The image rebuilds on every run.** With Docker's cache this takes a second or two unless the Dockerfile has changed. The Dockerfile's own folder is the build context, so it can `COPY` files next to it, and the rest of the project is never sent to Docker.
 - **`update`** pulls the newest Node base image, reinstalls the latest Claude Code and removes the project's previous image. It takes `-f` too.
 - **Each project gets its own image**, named after the folder plus a hash of its path. You can run several sessions on one project at once.
 - **If a project is actually called `update`**, use its path instead, e.g. `claude-box ./update`.

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# install.sh - does Setup steps 1 and 2 from README.md for the current user.
+# install.sh - does the Setup from README.md for the current user.
 #
-#   Step 1: copy claude-box to ~/.local/bin and make it executable
+#   Step 1: copy claude-box to ~/.local/bin and make it executable, and put
+#           the default Dockerfile in ~/.config/claude-box/ (an edited copy
+#           already there is kept)
 #   Step 2: export CLAUDE_PROJECTS from the shell's startup file
 #
 # Usage: ./install.sh <projects-dir>
@@ -53,6 +55,8 @@ esac
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 src="$script_dir/claude-box"
 [[ -f $src ]] || die "claude-box not found next to install.sh"
+src_dockerfile="$script_dir/Dockerfile"
+[[ -f $src_dockerfile ]] || die "Dockerfile not found next to install.sh"
 
 # --- Detect the distribution family ----------------------------------------
 # OS_RELEASE_FILE can point elsewhere for testing; it defaults to /etc/os-release.
@@ -97,6 +101,19 @@ case :$PATH: in
     *:"$HOME/.local/bin":*) ;;
     *) warn "~/.local/bin is not on your PATH in this shell. Open a new login session, or add it to your PATH." ;;
 esac
+
+config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/claude-box
+dest_dockerfile=$config_dir/Dockerfile
+mkdir -p "$config_dir"
+if [[ ! -f $dest_dockerfile ]]; then
+    install -m 0644 "$src_dockerfile" "$dest_dockerfile"
+    info "Installed the default Dockerfile to $dest_dockerfile"
+elif cmp -s "$src_dockerfile" "$dest_dockerfile"; then
+    info "Default Dockerfile in $dest_dockerfile is up to date"
+else
+    warn "$dest_dockerfile differs from this repo's Dockerfile; keeping yours."
+    echo "Compare them with: diff $dest_dockerfile $src_dockerfile"
+fi
 
 # --- Step 2: set CLAUDE_PROJECTS -------------------------------------------
 # Write $HOME-relative paths as $HOME so the line stays portable; escape the rest
