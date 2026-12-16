@@ -93,3 +93,19 @@ This builds the project's image and writes `.devcontainer/claude-box/devcontaine
 - **Each project gets its own image**, named after the folder plus a hash of its path. You can run several sessions on one project at once.
 - **Cleaning up:** `claude-box list` marks images whose project folder is gone, images built before claude-box labelled them with their project, and untagged leftovers from earlier rebuilds. `clean` removes images and nothing else: it skips any image a session is using, and leaves `.claude-user/` folders alone. You can clean a project whose folder you've already deleted, by name or path.
 - **If a project is actually called `update`, `login`, `shell`, `devcontainer`, `list` or `clean`**, use its path instead, e.g. `claude-box ./update`.
+
+## Uninstall
+
+```bash
+./uninstall.sh --dry-run   # see what it would remove
+./uninstall.sh
+```
+
+It finds everything claude-box created and shows it in two lists, asking about each:
+
+1. **claude-box itself:** `~/.local/bin/claude-box`, the `CLAUDE_PROJECTS` line in your shell's startup file, `~/.config/claude-box` (with the sign-in token), the `claude-box-*` Docker images, and VS Code dev containers made from `.devcontainer/claude-box` along with their images.
+2. **Data inside your projects:** `.claude-user/` (Claude's history and any per-project login), `.claude-box/` (custom Dockerfiles), `.devcontainer/claude-box/`, and the `.claude-user/` line early versions added to `.gitignore`. Answer no to keep these.
+
+It looks for projects in `CLAUDE_PROJECTS` and in any project an image names; pass a folder to search somewhere else, e.g. `./uninstall.sh ~/work`. If a claude-box session or its dev container is running, it stops without changing anything. `--yes` removes everything without asking.
+
+Afterwards, revoke the `claude-box login` token at claude.ai/settings/claude-code if you used it, and delete this repository.
