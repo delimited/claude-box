@@ -103,7 +103,12 @@ image_name_for() {  # the image claude-box builds for a project folder
 # Prints one line per image: reference<TAB>size<TAB>created<TAB>sessions<TAB>project note
 describe_image() {
   local ref="$1" info id project size created sessions note
-  info="$(docker image inspect -f "{{.Id}}|{{index .Config.Labels \"$LABEL_KEY\"}}|{{.Size}}|{{.Created}}" "$ref" 2>/dev/null)" || return 0
+  # 'index' rather than .Config.Labels.x: an image with no labels has no
+  # Labels key, and newer Docker treats reading a missing key as an error
+  info="$(docker image inspect -f "{{.Id}}|{{with index .Config \"Labels\"}}{{index . \"$LABEL_KEY\"}}{{end}}|{{.Size}}|{{.Created}}" "$ref" 2>&1)" || {
+    printf '%s\t?\t?\t?\t%s\n' "$ref" "couldn't inspect: ${info##*: }"
+    return 0
+  }
   IFS='|' read -r id project size created <<< "$info"
   [[ "$project" == "<no value>" ]] && project=""
   sessions="$(docker ps -q --filter "ancestor=$id" | wc -l | tr -d ' ')"
