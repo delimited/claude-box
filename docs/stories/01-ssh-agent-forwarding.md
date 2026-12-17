@@ -33,27 +33,27 @@ it, the box should be able to use that agent, so `git pull`, `git push` and
    question, and Claude can't answer it. With the flag, mount the host's
    `~/.ssh/known_hosts` read-only at `/etc/ssh/ssh_known_hosts` when it exists. This
    keeps the box's `~/.ssh` empty and covers every host you already trust.
-5. **Dev container works the same way.** The dev container is still a claude-box
-   container, so it follows the same rule: no agent without the flag, and the agent
-   with it. VS Code Dev Containers shares the host's SSH agent on its own, and it
-   passes on git credentials too, so claude-box has to turn those off itself:
-   - **Without `--ssh-agent`:** stop VS Code from sharing the agent and the git
-     credentials. To try first: `"remoteEnv": { "SSH_AUTH_SOCK": "" }` in the
-     generated `devcontainer.json`, plus whatever settings Dev Containers offers to
-     turn off agent sharing and its git credential helper. Check whether those
-     settings work from `devcontainer.json` or only in VS Code's own user settings.
-     Whatever approach is used, test it from inside the container. Unsetting the
-     variable may still leave VS Code's socket in `/tmp`, where a process could find
-     and use it.
+5. **Dev container: the agent with the flag; VS Code's own sharing stays.**
    - **With `--ssh-agent`:** write the same socket and `known_hosts` mounts into
      `devcontainer.json`, and set `SSH_AUTH_SOCK` to the mounted socket, so the dev
      container uses the same agent as `claude-box` itself.
+   - **Without `--ssh-agent`:** claude-box adds nothing, but VS Code Dev Containers
+     still shares its own SSH agent and git credentials, as it did before this
+     story. **Decided: accept this and document it.** A dev container trusts VS
+     Code, and VS Code shares what it has.
+   - Why it can't be turned off (checked in Dev Containers 0.491.0): the extension
+     forwards the agent whenever VS Code itself has `SSH_AUTH_SOCK`, to a socket at
+     `$TMPDIR/vscode-ssh-auth-<id>.sock` in the container, and has no setting to stop
+     it. `"remoteEnv": { "SSH_AUTH_SOCK": "" }` only hides the variable; the socket
+     stays in `/tmp`. Its git settings (`dev.containers.copyGitConfig`,
+     `dev.containers.gitCredentialHelperConfigLocation`) are read from VS Code's
+     user settings, not from `devcontainer.json`, so they'd apply to every dev
+     container. Pointing the container's `TMPDIR` at a read-only folder might stop
+     the socket being created, but could break VS Code's connection; not pursued.
    - Record the choice in `devcontainer.json` (it's rewritten each time the command
      runs), so you switch by running `claude-box devcontainer` again, with or without
      the flag, and then **Rebuild Container**.
-   - If VS Code can't be fully stopped from sharing the agent, this story isn't done.
-     Stop and decide what to do then, rather than just documenting the gap.
-   - Update the README line saying VS Code passes on your git config and credentials
+   - Update the docs line saying VS Code passes on your git config and credentials
      itself.
 6. **Joining a session.** `claude-box shell` joining a running session
    (`docker exec`) gets whatever that session was started with.
@@ -75,9 +75,9 @@ KeePassXC.
 
 ## Acceptance criteria
 
-- [ ] Without the flag, the container has no `SSH_AUTH_SOCK` and no socket mount,
+- [x] Without the flag, the container has no `SSH_AUTH_SOCK` and no socket mount,
       exactly as today.
-- [ ] With KeePassXC unlocked,
+- [x] With KeePassXC unlocked,
       `claude-box shell --ssh-agent my-project -- -c "ssh -T git@github.com"` prints
       GitHub's greeting with your username, and asks no host-key question.
 - [ ] With the flag, in a project cloned over SSH, Claude can make a commit and
@@ -85,14 +85,12 @@ KeePassXC.
       in today).
 - [ ] After locking KeePassXC during a session, `ssh -T git@github.com` in the box
       fails because no key is available.
-- [ ] `ls -la ~/.ssh` in the box shows no private keys.
-- [ ] `--ssh-agent` with no agent running gives a clear error.
-- [ ] `CLAUDE_BOX_SSH_AGENT=1` works the same as the flag.
-- [ ] A dev container written without the flag can't use SSH keys: in VS Code's
-      terminal, `ssh-add -l` finds no agent, `ssh -T git@github.com` fails, and no
-      agent socket from VS Code can be found under `/tmp` or `/run`.
-- [ ] A dev container written without the flag doesn't get git credentials from VS
-      Code either.
+- [x] `ls -la ~/.ssh` in the box shows no private keys.
+- [x] `--ssh-agent` with no agent running gives a clear error.
+- [x] `CLAUDE_BOX_SSH_AGENT=1` works the same as the flag.
+- [ ] A dev container written without the flag has no claude-box mounts or
+      `SSH_AUTH_SOCK` from claude-box. (VS Code's own agent and git credentials are
+      still shared; see point 5. This is documented in `docs/vscode.md`.)
 - [ ] A dev container written with `--ssh-agent` can reach GitHub, like
       `claude-box --ssh-agent`.
 

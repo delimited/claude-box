@@ -94,7 +94,8 @@ runs one command.
 
 - **Only the project folder on disk.** Nothing else on your machine is mounted.
   Claude has full network access, though, and it can read and write the project's
-  `.git`, including any tokens stored in its remote URLs.
+  `.git`, including any tokens stored in its remote URLs. With `--ssh-agent` it can
+  also use your SSH keys (see [Git over SSH](#git-over-ssh)).
 - **Claude's settings and history are stored in the project**, in `.claude-user/`.
   That folder has its own `.gitignore`, so git ignores it without changes to your
   `.gitignore`. If you didn't run `claude-box login`, it also holds that project's
@@ -109,3 +110,38 @@ runs one command.
   `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables you set take priority.
 - **Files stay owned by you.** The image is built with your UID and GID, so files
   Claude writes belong to you.
+
+## Git over SSH
+
+By default the box can commit but can't push or pull over SSH: your keys stay on the
+host and nothing SSH-related is passed in. To turn it on for one session:
+
+```bash
+claude-box --ssh-agent my-project
+claude-box shell --ssh-agent my-project
+```
+
+Or set `CLAUDE_BOX_SSH_AGENT=1` to turn it on for every run (`0` turns it off).
+
+- **Only the agent's socket goes in.** claude-box mounts the socket of the SSH agent
+  already running on your host (`$SSH_AUTH_SOCK`) at `/run/ssh-agent.sock`. Your
+  private keys never enter the box, and its `~/.ssh` stays empty.
+- **No host-key questions.** Your `~/.ssh/known_hosts` is mounted read-only as the
+  box's system-wide list, so hosts you already trust, such as `github.com`, are
+  trusted in the box too. A host that isn't in it is asked about, so connect to it
+  once on the host first.
+- **What Claude can do with it.** Anything in the box, Claude included, can ask your
+  agent to sign with your keys. It can't copy the keys out, but while the session
+  runs it can push to any repository your keys can write to, not just this project.
+  If your password manager (KeePassXC, for example) adds keys to the agent only while
+  it's unlocked, locking it cuts the box off straight away. To be asked every time a
+  key is used, turn on confirmation for it (in KeePassXC: **Require user confirmation
+  when this key is used**).
+- **The image needs `ssh`.** The default image has it. If a project's own Dockerfile
+  doesn't, claude-box says so; add `openssh-client`.
+- **A shell that joins a running session** gets whatever that session was started
+  with. claude-box tells you if it has no agent.
+- **If the agent restarts**, its socket can move, and a running box keeps the old one.
+  Start the session again.
+
+claude-box stops with an error if you ask for the agent and none is running.

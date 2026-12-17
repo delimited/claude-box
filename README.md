@@ -9,6 +9,7 @@ machine needs nothing but Docker: Node and Claude Code live in the container.
 - Claude sees only that folder, not the rest of your machine
 - Sign in once for every project
 - Commits are made in your name, and files stay owned by you
+- Push and pull over SSH with your host's agent, if you ask for it; keys stay on the host
 - Add tools for one project with its own Dockerfile
 - Open the same box in VS Code
 - List and clean up the images it builds
@@ -35,6 +36,7 @@ You need Linux with Docker and a Claude account. Open a new shell after installi
 | …in a folder anywhere else | `claude-box ~/somewhere/repo` |
 | Continue the last conversation | `claude-box my-project -- --continue` |
 | Get a shell in the box | `claude-box shell my-project` |
+| Push and pull over SSH | `claude-box --ssh-agent my-project` ([more](docs/how-it-works.md#git-over-ssh)) |
 | Open it in VS Code | `claude-box devcontainer my-project` ([more](docs/vscode.md)) |
 | Add tools for one project | Put a Dockerfile at `.claude-box/Dockerfile` inside the project folder and commit it ([more](docs/how-it-works.md#which-dockerfile-is-used)) |
 | Get the latest Claude Code | `claude-box update my-project` |

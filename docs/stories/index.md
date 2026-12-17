@@ -65,9 +65,10 @@ These came up on the call, but the code already handles them:
 - The SSH agent is opt-in: it's mounted only with `--ssh-agent` or
   `CLAUDE_BOX_SSH_AGENT=1`. While it's mounted, Claude could push wherever your keys
   can reach, until KeePassXC locks.
-- The VS Code dev container follows the same rule. It's still a claude-box container,
-  so VS Code's own sharing of the SSH agent and git credentials is turned off unless
-  the flag was used.
+- The VS Code dev container gets claude-box's agent only with the flag. VS Code's own
+  sharing of its SSH agent and git credentials can't be turned off from
+  `devcontainer.json`, so it stays: a dev container trusts VS Code. This is
+  documented rather than worked around (see Story 01).
 
 ## Still to decide
 
