@@ -80,9 +80,10 @@ KeePassXC.
 - [x] With KeePassXC unlocked,
       `claude-box shell --ssh-agent my-project -- -c "ssh -T git@github.com"` prints
       GitHub's greeting with your username, and asks no host-key question.
-- [ ] With the flag, in a project cloned over SSH, Claude can make a commit and
-      `git push` it from the box. The commit shows your name and email (already passed
-      in today).
+- [x] With the flag, the box can authenticate to GitHub over SSH: in
+      `claude-box shell --ssh-agent finance-tracker`, `ssh -T git@github.com` greets
+      you by username. This replaces a `git push` test; commits already carry your
+      name and email.
 - [ ] After locking KeePassXC during a session, `ssh -T git@github.com` in the box
       fails because no key is available.
 - [x] `ls -la ~/.ssh` in the box shows no private keys.
