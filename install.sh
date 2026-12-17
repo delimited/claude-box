@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh - does the Setup from README.md for the current user.
+# install.sh - does the install step from README.md (Get started) for the current user.
 #
 #   Step 1: copy claude-box to ~/.local/bin and make it executable, and put
 #           the default Dockerfile in ~/.config/claude-box/ (an older
