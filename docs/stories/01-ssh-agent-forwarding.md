@@ -89,10 +89,10 @@ KeePassXC.
 - [x] `ls -la ~/.ssh` in the box shows no private keys.
 - [x] `--ssh-agent` with no agent running gives a clear error.
 - [x] `CLAUDE_BOX_SSH_AGENT=1` works the same as the flag.
-- [ ] A dev container written without the flag has no claude-box mounts or
+- [x] A dev container written without the flag has no claude-box mounts or
       `SSH_AUTH_SOCK` from claude-box. (VS Code's own agent and git credentials are
       still shared; see point 5. This is documented in `docs/vscode.md`.)
-- [ ] A dev container written with `--ssh-agent` can reach GitHub, like
+- [x] A dev container written with `--ssh-agent` can reach GitHub, like
       `claude-box --ssh-agent`.
 
 ## Notes and edge cases
