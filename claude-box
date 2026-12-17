@@ -2,7 +2,8 @@
 # Build and run Claude Code in a container, confined to one project folder.
 #
 # Usage:
-#   claude-box [-f path/to/Dockerfile] [--ssh-agent] [project] [-- claude args...]
+#   claude-box [-f path/to/Dockerfile] [--ssh-agent] [--no-generate] [project]
+#              [-- claude args...]
 #
 #   claude-box                          # current folder
 #   claude-box my-project               # $CLAUDE_PROJECTS/my-project
@@ -17,10 +18,12 @@
 #   claude-box login                    # sign in once for every project
 #   claude-box --ssh-agent my-project   # git over SSH with your host's agent
 #
-#   claude-box shell [-f Dockerfile] [--ssh-agent] [project] [-- bash args...]
+#   claude-box shell [-f Dockerfile] [--ssh-agent] [--no-generate] [project]
+#                    [-- bash args...]
 #                                       # bash in the box: joins a running
 #                                       # session, else starts a new container
-#   claude-box devcontainer [-f Dockerfile] [--ssh-agent] [project]
+#   claude-box devcontainer [-f Dockerfile] [--ssh-agent] [--no-generate]
+#                           [project]
 #                                       # write a VS Code dev container that
 #                                       # uses this project's claude-box image
 #   claude-box list                     # show claude-box images and projects
@@ -37,6 +40,12 @@
 # Images are (re)built every run; Docker's cache makes that quick unless a
 # Dockerfile has changed. Use 'update' to pull fresh versions.
 #
+# The first time a project with build files claude-box recognises (pom.xml,
+# mvnw, build.gradle, build.gradle.kts, gradlew) runs without a Dockerfile
+# of its own, Claude writes <project>/.claude-box/Dockerfile for it (run,
+# shell, devcontainer; needs 'claude-box login' or CLAUDE_CODE_OAUTH_TOKEN).
+# After that it's the project's file: commit it. --no-generate skips this.
+#
 # --ssh-agent (run, shell, devcontainer) lets the box use your host's SSH
 # agent, so git can pull and push over SSH. Your keys stay on the host, but
 # anything in the box can use them while the agent holds them, for any
@@ -44,6 +53,7 @@
 #
 # CLAUDE_PROJECTS sets the folder that holds your projects (default ~/code).
 # CLAUDE_BOX_SSH_AGENT=1 does the same as --ssh-agent on every run.
+# CLAUDE_BOX_GENERATE=0 does the same as --no-generate on every run.
 # CLAUDE_BOX_VERBOSE=1 shows the build output, which is hidden unless the
 # build fails ('update' always shows it).
 set -euo pipefail
@@ -56,6 +66,7 @@ target=""
 mode="run"
 assume_yes=""
 ssh_agent=""
+no_generate=""
 
 usage() {
   # The header comment, up to the first line that isn't a comment
@@ -70,8 +81,8 @@ esac
 
 # --- Options and project ---------------------------------------------------
 # Options may come before or after the project. After the project, the first
-# argument that isn't one of ours (-f, -h, -y, --ssh-agent) starts Claude's
-# own arguments; -- does too.
+# argument that isn't one of ours (-f, -h, -y, --ssh-agent, --no-generate)
+# starts Claude's own arguments; -- does too.
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -f)
@@ -86,6 +97,10 @@ while [[ $# -gt 0 ]]; do
       [[ "$mode" == run || "$mode" == shell || "$mode" == devcontainer ]] || {
         echo "--ssh-agent goes with a run, shell or devcontainer, not $mode" >&2; exit 1; }
       ssh_agent=1; shift ;;
+    --no-generate)
+      [[ "$mode" == run || "$mode" == shell || "$mode" == devcontainer ]] || {
+        echo "--no-generate goes with a run, shell or devcontainer, not $mode" >&2; exit 1; }
+      no_generate=1; shift ;;
     --) shift; break ;;
     -*)
       [[ -n "$target" ]] && break
@@ -102,6 +117,8 @@ target="${target:-.}"
 if [[ -z "$ssh_agent" && -n "${CLAUDE_BOX_SSH_AGENT:-}" && "${CLAUDE_BOX_SSH_AGENT}" != 0 ]]; then
   [[ "$mode" == run || "$mode" == shell || "$mode" == devcontainer ]] && ssh_agent=1
 fi
+# CLAUDE_BOX_GENERATE=0 turns --no-generate on for every run
+[[ "${CLAUDE_BOX_GENERATE:-}" == 0 ]] && no_generate=1
 
 if [[ "$mode" == "login" && ! ( -t 0 && -t 1 ) ]]; then
   echo "login needs a terminal" >&2
@@ -275,12 +292,15 @@ name="$(basename "$project_dir")"
 # never used unless passed with -f.
 default_dockerfile="$CONFIG_DIR/Dockerfile"
 override_dockerfile="$project_dir/.claude-box/Dockerfile"
+generate=""
 
 if [[ -z "$dockerfile" ]]; then
   if [[ -f "$override_dockerfile" ]]; then
     dockerfile="$override_dockerfile"
   else
     dockerfile="$default_dockerfile"
+    # Maybe have Claude write one (see "Generate" below)
+    [[ "$mode" == run || "$mode" == shell || "$mode" == devcontainer ]] && generate=1
     # Help projects set up before .claude-box/ existed
     if grep -qs '@anthropic-ai/claude-code' "$project_dir/Dockerfile"; then
       echo "Note: $project_dir/Dockerfile is no longer picked up on its own." >&2
@@ -462,7 +482,209 @@ run_build() {  # run_build <description> <build function>
     exit 1
   fi
 }
+# --- Sign-in ---------------------------------------------------------------
+# The token from 'claude-box login'. One already in the environment wins.
+# Every run passes it in; generating a Dockerfile (below) needs it.
+if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" && -r "$TOKEN_FILE" ]]; then
+  CLAUDE_CODE_OAUTH_TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
+fi
+[[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]] && export CLAUDE_CODE_OAUTH_TOKEN
+
+# --- Generate --------------------------------------------------------------
+# A project with build files we recognise, but no Dockerfile of its own (and
+# no -f), gets one written by Claude on its first run: .claude-box/Dockerfile,
+# starting FROM claude-box-base and adding only the project's toolchain.
+# After that it is the project's file, used as it is. Checking for build
+# files here is cheap, so plain projects never wait for a Claude call.
+#
+# Claude runs headless in the base image with the project mounted read-only
+# and only Read, Glob and Grep, and replies with the file's text; this script
+# writes it. The candidate is built; if that fails, Claude sees the build log
+# and gets one try to fix it. If that fails too, the file is kept as
+# .claude-box/Dockerfile.failed for you to look at, and the project uses the
+# base (the next run tries again). Claude's settings and history for this go
+# in a throwaway folder in the container, not the project's .claude-user/.
+GENERATE_BUILD_FILES=(pom.xml mvnw build.gradle build.gradle.kts gradlew)
+
+generate_prompt() {  # generate_prompt <build files> <base OS>
+  cat <<PROMPT
+Write a Dockerfile that gives this project (the current directory, read-only)
+the toolchain it needs to build and test. It is for claude-box, which runs
+Claude Code in a container confined to one project. Look at the build files
+($1) and whatever else you need, then reply with the complete Dockerfile and
+nothing else: no explanation, no Markdown fences. You can't write files;
+claude-box saves your reply as .claude-box/Dockerfile.
+
+Rules:
+- The final stage starts with exactly: FROM $BASE_IMAGE
+  That base image ($2) already has Node, Claude Code, git, openssh-client,
+  ripgrep, curl and ca-certificates, a 'node' user with the host's UID,
+  WORKDIR /workspace and the entrypoint. Don't repeat any of that.
+- Switch to USER root to install, and end with USER node.
+- Use the versions the project asks for: maven.compiler.release,
+  maven.compiler.source/target or <java.version> in pom.xml, the Gradle
+  toolchain (languageVersion), sourceCompatibility, .java-version, .sdkmanrc,
+  .tool-versions. If nothing says, use the current LTS JDK.
+- Prefer the project's wrappers (mvnw, gradlew): then don't install Maven or
+  Gradle. Install a build tool only when there is no wrapper.
+- Install a JDK the base's Debian packages with apt-get (with
+  --no-install-recommends, then rm -rf /var/lib/apt/lists/*). For a JDK it
+  doesn't package, copy it from the official image, for example:
+    COPY --from=eclipse-temurin:21-jdk /opt/java/openjdk /opt/java/openjdk
+    ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:\$PATH
+- Don't COPY or ADD project files: the project is mounted at /workspace when
+  the box runs, and the build context holds none of it.
+- Don't add secrets, tokens or repository credentials. If the project uses a
+  private Maven or Gradle repository (settings.xml, credentials in
+  gradle.properties), only say so in a comment.
+- Don't add a header comment saying where the file came from; claude-box adds
+  one. Short comments on why a line is there are welcome.
+PROMPT
+}
+
+# The Dockerfile in Claude's reply: the text inside the first Markdown fence
+# if it used one anyway, else all of it, without blank lines at either end.
+extract_dockerfile() {
+  awk '
+    { lines[NR] = $0 }
+    /^```/ { if (!open) { open = 1; start = NR + 1 } else if (!end) end = NR - 1 }
+    END {
+      if (!start) { start = 1; end = NR } else if (!end) end = NR
+      for (i = start; i <= end; i++) out[++n] = lines[i]
+      first = 1; while (first <= n && out[first] ~ /^[[:space:]]*$/) first++
+      last = n;  while (last >= first && out[last] ~ /^[[:space:]]*$/) last--
+      for (i = first; i <= last; i++) print out[i]
+    }' "$1"
+}
+
+# Why a candidate can't be used, or nothing if it looks right: its last stage
+# must start FROM the base, and it must end as the 'node' user.
+check_generated() {
+  local last_from last_user
+  last_from="$(grep -iE '^[[:space:]]*FROM[[:space:]]' "$1" | tail -n 1 || true)"
+  last_user="$(grep -iE '^[[:space:]]*USER[[:space:]]' "$1" | tail -n 1 || true)"
+  if ! grep -qiE "^[[:space:]]*FROM[[:space:]]+(--[^[:space:]]+[[:space:]]+)*$BASE_IMAGE([[:space:]:@]|\$)" <<< "$last_from"; then
+    echo "The last FROM line must be 'FROM $BASE_IMAGE', but it is: ${last_from:-missing}"
+  elif ! grep -qiE '^[[:space:]]*USER[[:space:]]+node[[:space:]]*$' <<< "$last_user"; then
+    echo "The file must end as 'USER node', but the last USER line is: ${last_user:-missing}"
+  fi
+}
+
+# Runs Claude with the prompt on stdin; its reply goes to the file in $1.
+# The project's .claude-user/ (which may hold a login) is hidden from it.
+ask_claude() {
+  local hide=()
+  [[ -d "$project_dir/.claude-user" ]] && hide=(--mount type=tmpfs,target=/workspace/.claude-user)
+  docker run -i --rm \
+    -v "$project_dir":/workspace:ro "${hide[@]}" \
+    -e CLAUDE_CODE_OAUTH_TOKEN -e CLAUDE_CONFIG_DIR=/tmp/claude-generate \
+    "$BASE_IMAGE" -p \
+    --tools Read,Glob,Grep --allowedTools Read,Glob,Grep \
+    --permission-mode dontAsk --no-session-persistence --strict-mcp-config \
+    > "$1"
+}
+
+generate_dockerfile() {
+  local f build_files=() found os gen_dir candidate work reply problem attempt
+  for f in "${GENERATE_BUILD_FILES[@]}"; do
+    [[ -e "$project_dir/$f" ]] && build_files+=("$f")
+  done
+  [[ ${#build_files[@]} -gt 0 ]] || return 0
+  found="$(printf '%s, ' "${build_files[@]}")" found="${found%, }"
+
+  if [[ -n "$no_generate" ]]; then
+    echo "Not writing .claude-box/Dockerfile for $found: generating is off" \
+         "(--no-generate or CLAUDE_BOX_GENERATE=0). Using the base image." >&2
+    return 0
+  fi
+  if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+    echo "Not writing .claude-box/Dockerfile for $found: Claude needs a sign-in" \
+         "first (run 'claude-box login'). Using the base image." >&2
+    return 0
+  fi
+
+  gen_dir="$project_dir/.claude-box"
+  candidate="$gen_dir/Dockerfile.new"
+  mkdir -p "$gen_dir"
+  work="$(mktemp -d "${TMPDIR:-/tmp}/claude-box-generate.XXXXXX")"
+  # shellcheck disable=SC2064  # expand now: these locals are gone at exit
+  trap "rm -rf '$work' '$candidate'" EXIT
+  os="$(docker run --rm --entrypoint sh "$BASE_IMAGE" -c '. /etc/os-release && echo "$PRETTY_NAME"' 2>/dev/null || true)"
+  os="${os:-Debian}"
+
+  echo "No .claude-box/Dockerfile yet; asking Claude to write one for $found."
+  echo "This takes a minute or two, and happens only once."
+  generate_prompt "$found" "$os" > "$work/prompt"
+
+  # Build the candidate in place of the project's own file
+  dockerfile="$candidate" dockerfile_dir="$gen_dir" own_dockerfile=1
+  for attempt in 1 2; do
+    if ! ask_claude "$work/reply" < "$work/prompt" 2> "$work/claude.err"; then
+      echo "Claude couldn't write the Dockerfile:" >&2
+      cat "$work/reply" "$work/claude.err" >&2
+      break
+    fi
+    {
+      echo "# Written by claude-box from $found, the first time it ran here."
+      echo "# It builds on claude-box's base image ($BASE_IMAGE), so it only builds"
+      echo "# where claude-box is installed. It's the project's file now: review it,"
+      echo "# edit it and commit it. To have it written again, delete it and run"
+      echo "# claude-box."
+      echo
+      extract_dockerfile "$work/reply" | tee "$work/body"
+    } > "$candidate"
+
+    problem="$(check_generated "$candidate")"
+    if [[ -z "$problem" ]]; then
+      echo "Building $image from the new .claude-box/Dockerfile ..."
+      if build_log="$(build_project 2>&1)"; then
+        [[ -n "${CLAUDE_BOX_VERBOSE:-}" ]] && printf '%s\n' "$build_log"
+        mv "$candidate" "$override_dockerfile"
+        rm -f "$gen_dir/Dockerfile.failed"
+        dockerfile="$override_dockerfile" uses_base=1
+        rm -rf "$work"; trap - EXIT
+        echo "Wrote $override_dockerfile. Review it and commit it with the project."
+        if ! git -C "$project_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+          echo "Note: $project_dir isn't a git repository. Writing the file again" \
+               "later will need one, so the change can be reviewed." >&2
+        fi
+        return 0
+      fi
+      problem="The Docker build failed. The end of its log:
+$(printf '%s\n' "$build_log" | tail -n 60)"
+    fi
+
+    [[ -n "${CLAUDE_BOX_VERBOSE:-}" ]] && printf '%s\n' "$problem" >&2
+    if [[ $attempt == 1 ]]; then
+      echo "That didn't work; letting Claude fix it once ..."
+      {
+        generate_prompt "$found" "$os"
+        echo
+        echo "This is what you replied last time:"
+        echo
+        cat "$work/body"
+        echo
+        echo "It didn't work. $problem"
+        echo
+        echo "Reply with the whole corrected Dockerfile."
+      } > "$work/prompt"
+    else
+      mv "$candidate" "$gen_dir/Dockerfile.failed"
+      echo "$problem" >&2
+      echo "Claude's Dockerfile still doesn't work, so it's kept as" \
+           "$gen_dir/Dockerfile.failed. The next run tries again." >&2
+    fi
+  done
+
+  rm -rf "$work" "$candidate"; trap - EXIT
+  rmdir "$gen_dir" 2>/dev/null || true  # only if we left it empty
+  echo "Using the base image for now." >&2
+  dockerfile="$default_dockerfile" dockerfile_dir="$(dirname "$default_dockerfile")"
+  own_dockerfile="" uses_base=""
+}
+
 [[ -f "$default_dockerfile" ]] && run_build "$BASE_IMAGE from $default_dockerfile" build_base
+[[ -n "$generate" ]] && generate_dockerfile
 if [[ -n "$own_dockerfile" ]]; then
   run_build "$image from $dockerfile" build_project
 else
@@ -593,16 +815,9 @@ mkdir -p "$project_dir/.claude-user"
 # --- Run -------------------------------------------------------------------
 env_flags=()
 
-# Shared sign-in from 'claude-box login'. A token already in the environment
-# wins. -e NAME passes the value from this environment, so it never shows up
-# on the docker command line.
-if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" && -r "$TOKEN_FILE" ]]; then
-  CLAUDE_CODE_OAUTH_TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
-fi
-if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
-  export CLAUDE_CODE_OAUTH_TOKEN
-  env_flags+=(-e CLAUDE_CODE_OAUTH_TOKEN)
-fi
+# Shared sign-in (see "Sign-in" above). -e NAME passes the value from this
+# environment, so it never shows up on the docker command line.
+[[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]] && env_flags+=(-e CLAUDE_CODE_OAUTH_TOKEN)
 
 # Your git identity, as git on the host would use it for this project (its
 # own config first, then your global config), so commits made in the
