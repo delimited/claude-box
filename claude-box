@@ -11,8 +11,9 @@
 #   claude-box -- --continue            # same, for the current folder
 #
 #   claude-box update [-f Dockerfile] [project]
-#                                       # full rebuild: latest Node base image
-#                                       # and latest Claude Code, then exit
+#                                       # full rebuild of the base and the
+#                                       # project's image: latest Node and
+#                                       # Claude Code, then exit
 #   claude-box login                    # sign in once for every project
 #   claude-box --ssh-agent my-project   # git over SSH with your host's agent
 #
@@ -27,11 +28,14 @@
 #                                       # claude-box images (asks first
 #                                       # unless -y); they rebuild on next run
 #
-# Dockerfile, the first that exists: -f, then <project>/.claude-box/Dockerfile,
-# then the default $XDG_CONFIG_HOME/claude-box/Dockerfile (~/.config/...),
-# which install.sh puts there.
-# The image is (re)built every run; Docker's cache makes that quick
-# unless the Dockerfile has changed. Use 'update' to pull fresh versions.
+# Every run first builds the base image, claude-box-base, from
+# $XDG_CONFIG_HOME/claude-box/Dockerfile (~/.config/..., put there by
+# install.sh); edit that file for tools every project should have.
+# A project's own Dockerfile, the first that exists of -f and
+# <project>/.claude-box/Dockerfile, is built on top of it; start it with
+# 'FROM claude-box-base'. Without one, the project uses the base as it is.
+# Images are (re)built every run; Docker's cache makes that quick unless a
+# Dockerfile has changed. Use 'update' to pull fresh versions.
 #
 # --ssh-agent (run, shell, devcontainer) lets the box use your host's SSH
 # agent, so git can pull and push over SSH. Your keys stay on the host, but
@@ -111,6 +115,10 @@ fi
 # Rebuilds leave the previous image untagged; those "leftover" images keep
 # the label, so they can be found and removed too.
 LABEL_KEY="claude-box.project"
+# The shared base image every project builds on. It is only ever built here,
+# never pushed or pulled. Its label marks it (and its leftovers) as the base.
+BASE_IMAGE="claude-box-base"
+BASE_LABEL_KEY="claude-box.base"
 
 image_name_for() {  # the image claude-box builds for a project folder
   local n safe_n
@@ -124,17 +132,23 @@ describe_image() {
   local ref="$1" info id project size created sessions note
   # 'index' rather than .Config.Labels.x: an image with no labels has no
   # Labels key, and newer Docker treats reading a missing key as an error
-  info="$(docker image inspect -f "{{.Id}}|{{with index .Config \"Labels\"}}{{index . \"$LABEL_KEY\"}}{{end}}|{{.Size}}|{{.Created}}" "$ref" 2>&1)" || {
+  local base
+  info="$(docker image inspect -f "{{.Id}}|{{with index .Config \"Labels\"}}{{index . \"$LABEL_KEY\"}}{{end}}|{{with index .Config \"Labels\"}}{{index . \"$BASE_LABEL_KEY\"}}{{end}}|{{.Size}}|{{.Created}}" "$ref" 2>&1)" || {
     printf '%s\t?\t?\t?\t%s\n' "$ref" "couldn't inspect: ${info##*: }"
     return 0
   }
-  IFS='|' read -r id project size created <<< "$info"
+  IFS='|' read -r id project base size created <<< "$info"
   [[ "$project" == "<no value>" ]] && project=""
+  [[ "$base" == "<no value>" ]] && base=""
   sessions="$(docker ps -q --filter "ancestor=$id" | wc -l | tr -d ' ')"
   if command -v numfmt >/dev/null 2>&1; then
     size="$(numfmt --to=iec --suffix=B "$size")"
   fi
-  if [[ -z "$project" ]]; then
+  # Project images inherit the base's label, so only an image with no
+  # project label is the base itself
+  if [[ -z "$project" && -n "$base" ]]; then
+    note="(base image for every project)"
+  elif [[ -z "$project" ]]; then
     note="unknown project (built before labels)"
   elif [[ ! -d "$project" ]]; then
     note="$project (folder gone)"
@@ -157,7 +171,8 @@ print_images() {  # a table of the given image references
 }
 
 # Tagged claude-box images, then untagged leftovers that carry the label.
-# With a project folder, only that project's.
+# With a project folder, only that project's (never the base). Without one,
+# the base comes last, after the project images built on it.
 find_images() {
   local dir="${1:-}" own
   if [[ -n "$dir" ]]; then
@@ -167,8 +182,12 @@ find_images() {
       | grep -v '^<none>$' | grep -vx "$own" | sort -u || true
     docker images -q --no-trunc --filter dangling=true --filter "label=$LABEL_KEY=$dir" | sort -u
   else
-    docker images --format '{{.Repository}}' --filter 'reference=claude-box-*' | sort -u
-    docker images -q --no-trunc --filter dangling=true --filter "label=$LABEL_KEY" | sort -u
+    docker images --format '{{.Repository}}' --filter 'reference=claude-box-*' \
+      | grep -vx "$BASE_IMAGE" | sort -u || true
+    { docker images -q --no-trunc --filter dangling=true --filter "label=$LABEL_KEY"
+      docker images -q --no-trunc --filter dangling=true --filter "label=$BASE_LABEL_KEY"
+    } | sort -u
+    docker images --format '{{.Repository}}' --filter "reference=$BASE_IMAGE" | sort -u
   fi
 }
 
@@ -250,7 +269,9 @@ project_dir="$(cd "$project_dir" && pwd)"
 name="$(basename "$project_dir")"
 
 # --- Dockerfile ------------------------------------------------------------
-# The project's own Dockerfile (if any) is for the project's app, so it is
+# The default Dockerfile builds the base image. A project's own claude-box
+# Dockerfile (-f, else .claude-box/Dockerfile) builds on top of it. The
+# project's top-level Dockerfile (if any) is for the project's app, so it is
 # never used unless passed with -f.
 default_dockerfile="$CONFIG_DIR/Dockerfile"
 override_dockerfile="$project_dir/.claude-box/Dockerfile"
@@ -279,6 +300,25 @@ fi
 
 dockerfile="$(cd "$(dirname "$dockerfile")" && pwd)/$(basename "$dockerfile")"
 dockerfile_dir="$(dirname "$dockerfile")"
+
+# Does the project's Dockerfile start from the base? (A file that copies the
+# whole default instead still works; it just doesn't need the base.)
+uses_base=""
+if [[ "$dockerfile" == "$default_dockerfile" ]]; then
+  own_dockerfile=""
+else
+  own_dockerfile=1
+  grep -qiE "^[[:space:]]*FROM[[:space:]]+(--[^[:space:]]+[[:space:]]+)*$BASE_IMAGE([[:space:]:@]|\$)" "$dockerfile" \
+    && uses_base=1
+fi
+need_base=1
+[[ -n "$own_dockerfile" && -z "$uses_base" ]] && need_base=""
+
+if [[ ! -f "$default_dockerfile" && -n "$need_base" ]]; then
+  echo "No base Dockerfile found at: $default_dockerfile" >&2
+  echo "Run install.sh to put the default there." >&2
+  exit 1
+fi
 
 # Names safe for Docker: lower-case, [a-z0-9_.-]. The image tag also carries a
 # short hash of the full path, so two projects with the same folder name
@@ -349,46 +389,84 @@ check_ssh_in_image() {
 }
 
 # --- Build -----------------------------------------------------------------
-# A Dockerfile keeps its own folder as build context, so it can COPY files
-# that sit next to it. One passed with -f straight from the project folder is
-# built with no context instead, so the project (node_modules, .claude-user/
-# credentials, ...) is never sent to Docker.
+# Two images, built in order:
+#  1. The base, claude-box-base, from the default Dockerfile, with its own
+#     folder as build context. Every project shares it. It lives only in
+#     Docker's local image store, where a later 'FROM claude-box-base' finds
+#     it (with Docker's default builder; a docker-container buildx builder
+#     can't see local images).
+#  2. The project's image. With its own Dockerfile, that is built: it keeps
+#     its own folder as build context, so it can COPY files next to it. One
+#     passed with -f straight from the project folder is built with no
+#     context instead, so the project (node_modules, .claude-user/
+#     credentials, ...) is never sent to Docker. Without one, a one-line
+#     'FROM claude-box-base' is built, so the project still has an image of
+#     its own, with its label, for 'list', 'clean' and dev containers.
 # UID/GID make the container user match yours, so files stay owned by you.
-# The label records which project the image is for ('list', 'clean').
-build_args=(--build-arg "UID=$(id -u)" --build-arg "GID=$(id -g)" -t "$image"
-            --label "$LABEL_KEY=$project_dir")
+# The labels record which image is the base and which project an image is
+# for ('list', 'clean').
+uid_args=(--build-arg "UID=$(id -u)" --build-arg "GID=$(id -g)")
+base_args=("${uid_args[@]}" -t "$BASE_IMAGE" --label "$BASE_LABEL_KEY=1")
+build_args=("${uid_args[@]}" -t "$image" --label "$LABEL_KEY=$project_dir")
 
-build() {
-  if [[ "$dockerfile_dir" == "$project_dir" ]]; then
+build_base() {
+  docker build "${base_args[@]}" "$@" -f "$default_dockerfile" "$(dirname "$default_dockerfile")"
+}
+
+build_project() {
+  if [[ -z "$own_dockerfile" ]]; then
+    printf 'FROM %s\n' "$BASE_IMAGE" | docker build "${build_args[@]}" "$@" -
+  elif [[ "$dockerfile_dir" == "$project_dir" ]]; then
     docker build "${build_args[@]}" "$@" - < "$dockerfile"
   else
     docker build "${build_args[@]}" "$@" -f "$dockerfile" "$dockerfile_dir"
   fi
 }
 
+image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
+
 if [[ "$mode" == "update" ]]; then
-  # --pull fetches the newest Node base image; --no-cache re-runs every step,
-  # so npm installs the latest Claude Code
-  echo "Updating $image from $dockerfile (latest Node and Claude Code) ..."
-  old_id="$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)"
-  build --pull --no-cache
-  new_id="$(docker image inspect -f '{{.Id}}' "$image")"
-  # Remove only this project's previous image, not every dangling image
-  if [[ -n "$old_id" && "$old_id" != "$new_id" ]]; then
+  # --pull fetches the newest Node image; --no-cache re-runs every step, so
+  # npm installs the latest Claude Code. The project's image is rebuilt
+  # without --pull when it starts FROM the base: Docker would try to fetch
+  # claude-box-base from Docker Hub, and it only exists here.
+  old_base="$(image_id "$BASE_IMAGE")" old_id="$(image_id "$image")"
+  if [[ -f "$default_dockerfile" ]]; then
+    echo "Updating $BASE_IMAGE from $default_dockerfile (latest Node and Claude Code) ..."
+    build_base --pull --no-cache
+  fi
+  project_pull=(--pull)
+  [[ -n "$need_base" ]] && project_pull=()
+  echo "Updating $image${own_dockerfile:+ from $dockerfile} ..."
+  build_project "${project_pull[@]}" --no-cache
+  # Remove only the previous images, not every dangling image. The old base
+  # stays while other projects' images still build on it.
+  if [[ -n "$old_id" && "$old_id" != "$(image_id "$image")" ]]; then
     docker image rm "$old_id" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$old_base" && "$old_base" != "$(image_id "$BASE_IMAGE")" ]]; then
+    docker image rm "$old_base" >/dev/null 2>&1 || true
   fi
   echo "Updated $image."
   exit 0
 fi
 
-# Build output is hidden unless the build fails, or CLAUDE_BOX_VERBOSE is set
-echo "Building $image from $dockerfile ..."
-if [[ -n "${CLAUDE_BOX_VERBOSE:-}" ]]; then
-  build
-elif ! build_log="$(build 2>&1)"; then
-  printf '%s\n' "$build_log" >&2
-  echo "Build failed." >&2
-  exit 1
+# Build output is hidden unless a build fails, or CLAUDE_BOX_VERBOSE is set
+run_build() {  # run_build <description> <build function>
+  echo "Building $1 ..."
+  if [[ -n "${CLAUDE_BOX_VERBOSE:-}" ]]; then
+    "$2"
+  elif ! build_log="$("$2" 2>&1)"; then
+    printf '%s\n' "$build_log" >&2
+    echo "Build failed." >&2
+    exit 1
+  fi
+}
+[[ -f "$default_dockerfile" ]] && run_build "$BASE_IMAGE from $default_dockerfile" build_base
+if [[ -n "$own_dockerfile" ]]; then
+  run_build "$image from $dockerfile" build_project
+else
+  run_build "$image" build_project
 fi
 check_ssh_in_image
 
@@ -399,7 +477,7 @@ check_ssh_in_image
 # sits in its own subfolder so a project's own .devcontainer is left alone.
 # The file names this machine's image and paths, so git ignores it.
 # ~/.config/claude-box is mounted read-only at /run/claude-box, where the
-# default image's shells pick up the token from 'claude-box login'.
+# base image's shells pick up the token from 'claude-box login'.
 json_string() {
   local v="$1"
   v="${v//\\/\\\\}"
