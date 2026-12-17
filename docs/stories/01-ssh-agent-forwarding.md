@@ -84,7 +84,7 @@ KeePassXC.
       `claude-box shell --ssh-agent finance-tracker`, `ssh -T git@github.com` greets
       you by username. This replaces a `git push` test; commits already carry your
       name and email.
-- [ ] After locking KeePassXC during a session, `ssh -T git@github.com` in the box
+- [x] After locking KeePassXC during a session, `ssh -T git@github.com` in the box
       fails because no key is available.
 - [x] `ls -la ~/.ssh` in the box shows no private keys.
 - [x] `--ssh-agent` with no agent running gives a clear error.
