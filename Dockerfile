@@ -1,8 +1,9 @@
 FROM node:26-slim
 
-# Tools Claude Code leans on day to day
+# Tools Claude Code leans on day to day. openssh-client is for git over SSH
+# with 'claude-box --ssh-agent' (your keys stay in the host's agent)
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ripgrep curl ca-certificates \
+ && apt-get install -y --no-install-recommends git openssh-client ripgrep curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 # Claude Code itself (Node only ever lives in here)

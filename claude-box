@@ -2,7 +2,7 @@
 # Build and run Claude Code in a container, confined to one project folder.
 #
 # Usage:
-#   claude-box [-f path/to/Dockerfile] [project] [-- claude args...]
+#   claude-box [-f path/to/Dockerfile] [--ssh-agent] [project] [-- claude args...]
 #
 #   claude-box                          # current folder
 #   claude-box my-project               # $CLAUDE_PROJECTS/my-project
@@ -14,10 +14,12 @@
 #                                       # full rebuild: latest Node base image
 #                                       # and latest Claude Code, then exit
 #   claude-box login                    # sign in once for every project
-#   claude-box shell [-f Dockerfile] [project] [-- bash args...]
+#   claude-box --ssh-agent my-project   # git over SSH with your host's agent
+#
+#   claude-box shell [-f Dockerfile] [--ssh-agent] [project] [-- bash args...]
 #                                       # bash in the box: joins a running
 #                                       # session, else starts a new container
-#   claude-box devcontainer [-f Dockerfile] [project]
+#   claude-box devcontainer [-f Dockerfile] [--ssh-agent] [project]
 #                                       # write a VS Code dev container that
 #                                       # uses this project's claude-box image
 #   claude-box list                     # show claude-box images and projects
@@ -31,7 +33,13 @@
 # The image is (re)built every run; Docker's cache makes that quick
 # unless the Dockerfile has changed. Use 'update' to pull fresh versions.
 #
+# --ssh-agent (run, shell, devcontainer) lets the box use your host's SSH
+# agent, so git can pull and push over SSH. Your keys stay on the host, but
+# anything in the box can use them while the agent holds them, for any
+# repository they reach. Your ~/.ssh/known_hosts comes along, read-only.
+#
 # CLAUDE_PROJECTS sets the folder that holds your projects (default ~/code).
+# CLAUDE_BOX_SSH_AGENT=1 does the same as --ssh-agent on every run.
 # CLAUDE_BOX_VERBOSE=1 shows the build output, which is hidden unless the
 # build fails ('update' always shows it).
 set -euo pipefail
@@ -43,6 +51,7 @@ dockerfile=""
 target=""
 mode="run"
 assume_yes=""
+ssh_agent=""
 
 usage() {
   # The header comment, up to the first line that isn't a comment
@@ -57,7 +66,8 @@ esac
 
 # --- Options and project ---------------------------------------------------
 # Options may come before or after the project. After the project, the first
-# argument that isn't -f or -h starts Claude's own arguments; -- does too.
+# argument that isn't one of ours (-f, -h, -y, --ssh-agent) starts Claude's
+# own arguments; -- does too.
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -f)
@@ -68,6 +78,10 @@ while [[ $# -gt 0 ]]; do
     -y|--yes)
       [[ "$mode" == "clean" ]] || { echo "-y only goes with clean" >&2; exit 1; }
       assume_yes=1; shift ;;
+    --ssh-agent)
+      [[ "$mode" == run || "$mode" == shell || "$mode" == devcontainer ]] || {
+        echo "--ssh-agent goes with a run, shell or devcontainer, not $mode" >&2; exit 1; }
+      ssh_agent=1; shift ;;
     --) shift; break ;;
     -*)
       [[ -n "$target" ]] && break
@@ -79,6 +93,11 @@ while [[ $# -gt 0 ]]; do
 done
 target_given="$target"
 target="${target:-.}"
+
+# CLAUDE_BOX_SSH_AGENT=1 turns --ssh-agent on for every run (0 or empty: off)
+if [[ -z "$ssh_agent" && -n "${CLAUDE_BOX_SSH_AGENT:-}" && "${CLAUDE_BOX_SSH_AGENT}" != 0 ]]; then
+  [[ "$mode" == run || "$mode" == shell || "$mode" == devcontainer ]] && ssh_agent=1
+fi
 
 if [[ "$mode" == "login" && ! ( -t 0 && -t 1 ) ]]; then
   echo "login needs a terminal" >&2
@@ -278,9 +297,56 @@ if [[ "$mode" == "shell" ]]; then
   running="$(docker ps -q --filter "label=$LABEL_KEY=$project_dir" | head -n 1)"
   if [[ -n "$running" ]]; then
     echo "Joining the running claude-box session for $name ..." >&2
+    # A joined shell gets whatever the session was started with
+    if [[ -n "$ssh_agent" ]] && ! docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$running" \
+         | grep -q '^SSH_AUTH_SOCK='; then
+      echo "Note: that session was started without --ssh-agent, so this shell has no SSH agent." >&2
+      echo "      Start a new session with --ssh-agent to use one." >&2
+    fi
     exec docker exec "${tty_flags[@]}" -w /workspace "$running" bash "$@"
   fi
 fi
+
+# --- SSH agent (opt-in) ----------------------------------------------------
+# With --ssh-agent, the socket of the agent already running on the host is
+# bind-mounted into the box; the keys themselves never leave the host. The
+# container user has your UID, so it can use the socket. Your known_hosts is
+# mounted read-only as the system-wide list, so git never stops to ask about
+# a host key and the box's own ~/.ssh stays empty. Without the flag, nothing
+# SSH-related is passed in.
+SSH_SOCK_IN_BOX=/run/ssh-agent.sock
+ssh_mounts=()  # --mount specs; devcontainer.json "mounts" takes the same form
+if [[ -n "$ssh_agent" ]]; then
+  if [[ -z "${SSH_AUTH_SOCK:-}" ]]; then
+    echo "--ssh-agent: no SSH agent is running here (SSH_AUTH_SOCK isn't set)." >&2
+    echo "Start one, or unlock the password manager that provides it, and try again." >&2
+    exit 1
+  fi
+  if [[ ! -S "$SSH_AUTH_SOCK" ]]; then
+    echo "--ssh-agent: SSH_AUTH_SOCK is $SSH_AUTH_SOCK, which isn't a socket." >&2
+    echo "The agent may have stopped or moved; open a new shell or restart it." >&2
+    exit 1
+  fi
+  if [[ "$SSH_AUTH_SOCK" == *,* ]]; then
+    echo "--ssh-agent: can't mount $SSH_AUTH_SOCK (Docker doesn't allow a comma in it)." >&2
+    exit 1
+  fi
+  ssh_mounts+=("type=bind,source=$SSH_AUTH_SOCK,target=$SSH_SOCK_IN_BOX")
+  if [[ -f "$HOME/.ssh/known_hosts" && "$HOME" != *,* ]]; then
+    ssh_mounts+=("type=bind,source=$HOME/.ssh/known_hosts,target=/etc/ssh/ssh_known_hosts,readonly")
+  fi
+fi
+
+# The image needs an SSH client. The default has one; a project's own
+# Dockerfile might not, so say so now rather than let git fail later.
+check_ssh_in_image() {
+  [[ -n "$ssh_agent" ]] || return 0
+  if ! docker run --rm --entrypoint sh "$image" -c 'command -v ssh' >/dev/null 2>&1; then
+    echo "--ssh-agent: the image from $dockerfile has no ssh command." >&2
+    echo "Add openssh-client to it (Debian: apt-get install openssh-client)." >&2
+    exit 1
+  fi
+}
 
 # --- Build -----------------------------------------------------------------
 # A Dockerfile keeps its own folder as build context, so it can COPY files
@@ -324,6 +390,7 @@ elif ! build_log="$(build 2>&1)"; then
   echo "Build failed." >&2
   exit 1
 fi
+check_ssh_in_image
 
 # --- Dev container ---------------------------------------------------------
 # Writes .devcontainer/claude-box/devcontainer.json, which VS Code offers as
@@ -344,6 +411,19 @@ if [[ "$mode" == "devcontainer" ]]; then
   dc_dir="$project_dir/.devcontainer/claude-box"
   mkdir -p "$dc_dir" "$CONFIG_DIR"
   [[ -f "$dc_dir/.gitignore" ]] || echo '*' > "$dc_dir/.gitignore"
+  # With --ssh-agent, the same agent and known_hosts mounts as claude-box
+  # itself. SSH_AUTH_SOCK is set in remoteEnv too, which wins over the
+  # socket VS Code would otherwise point it at.
+  dc_mounts="$(json_string "source=$CONFIG_DIR,target=/run/claude-box,type=bind,readonly")"
+  dc_env=""
+  for m in "${ssh_mounts[@]}"; do
+    dc_mounts+=$',\n    '"$(json_string "$m")"
+  done
+  if [[ -n "$ssh_agent" ]]; then
+    dc_env='
+  "containerEnv": { "SSH_AUTH_SOCK": "'"$SSH_SOCK_IN_BOX"'" },
+  "remoteEnv": { "SSH_AUTH_SOCK": "'"$SSH_SOCK_IN_BOX"'" },'
+  fi
   cat > "$dc_dir/devcontainer.json" <<JSON
 {
   // Written by 'claude-box devcontainer'; edits here are overwritten. After a
@@ -354,9 +434,9 @@ if [[ "$mode" == "devcontainer" ]]; then
   "overrideCommand": true,
   "remoteUser": "node",
   "workspaceFolder": "/workspace",
-  "workspaceMount": "source=\${localWorkspaceFolder},target=/workspace,type=bind",
+  "workspaceMount": "source=\${localWorkspaceFolder},target=/workspace,type=bind",$dc_env
   "mounts": [
-    $(json_string "source=$CONFIG_DIR,target=/run/claude-box,type=bind,readonly")
+    $dc_mounts
   ],
   "customizations": {
     "vscode": {
@@ -365,7 +445,7 @@ if [[ "$mode" == "devcontainer" ]]; then
   }
 }
 JSON
-  echo "Wrote $dc_dir/devcontainer.json"
+  echo "Wrote $dc_dir/devcontainer.json${ssh_agent:+ (with your SSH agent)}"
   echo "In VS Code, open $project_dir, run \"Dev Containers: Reopen in Container\""
   echo "and pick \"claude-box: $name\". The image is ready, so there's nothing to build."
   exit 0
@@ -462,6 +542,10 @@ for who in AUTHOR COMMITTER; do
   done
 done
 
+ssh_flags=()
+for m in "${ssh_mounts[@]}"; do ssh_flags+=(--mount "$m"); done
+[[ -n "$ssh_agent" ]] && ssh_flags+=(-e "SSH_AUTH_SOCK=$SSH_SOCK_IN_BOX")
+
 # 'shell' runs bash instead of Claude, with everything else the same
 entry_flags=()
 [[ "$mode" == "shell" ]] && entry_flags=(--entrypoint bash)
@@ -473,5 +557,5 @@ exec docker run "${tty_flags[@]}" --rm \
   --hostname "claude-${safe:0:50}" \
   --label "$LABEL_KEY=$project_dir" \
   -v "$project_dir":/workspace \
-  "${env_flags[@]}" "${entry_flags[@]}" \
+  "${env_flags[@]}" "${ssh_flags[@]}" "${entry_flags[@]}" \
   "$image" "$@"
