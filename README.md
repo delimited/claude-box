@@ -11,6 +11,7 @@ machine needs nothing but Docker: Node and Claude Code live in the container.
 - Commits are made in your name, and files stay owned by you
 - Push and pull over SSH with your host's agent, if you ask for it; keys stay on the host
 - Add tools for every project in one base image, or for one project on top of it
+- Java projects (Maven, Gradle) get a Dockerfile for their toolchain, written by Claude on the first run
 - Open the same box in VS Code
 - List and clean up the images it builds
 

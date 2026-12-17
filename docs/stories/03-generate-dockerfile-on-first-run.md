@@ -60,6 +60,29 @@ Otherwise, behave exactly as today.
 
 ## Acceptance criteria
 
+Built, with these changes from the plan above:
+
+- **Claude doesn't write the file itself.** It runs with only Read, Glob and Grep
+  (`--tools` and `--allowedTools`, `--permission-mode dontAsk`), the project mounted
+  read-only and `.claude-user/` hidden behind an empty tmpfs, and replies with the
+  file's text. claude-box writes it. That way nothing depends on the syntax of
+  path-scoped write rules, and Claude can't change anything in the project.
+- **claude-box writes the header comment**, not Claude, so it's always there and
+  always the same. It says to delete the file and run again to regenerate, until
+  [Story 04](04-regenerate-dockerfile.md) adds the flag.
+- **The candidate is checked before it's built:** its last `FROM` must be
+  `claude-box-base`, and its last `USER` must be `node`. A failed check counts as a
+  failed attempt, and Claude sees why.
+- **Claude's settings and history** go in a throwaway folder in the container
+  (`CLAUDE_CONFIG_DIR=/tmp/...`, plus `--no-session-persistence`), so
+  `claude-box my-project -- --continue` never picks up the generation conversation.
+- **Open questions:** `run`, `shell` and `devcontainer` generate; `login` and `update`
+  don't. Private repositories are left to a comment in the file.
+
+Tested with a stub `claude` for the generate, fix, give-up, no-sign-in,
+`--no-generate`, plain-project and `-f` paths, and with the real CLI to check its
+flags. The criteria below need a real sign-in and real projects.
+
 - [ ] A Maven project with `mvnw` and Java 17 gets a `.claude-box/Dockerfile`, and in
       the box `./mvnw -q test` runs.
 - [ ] A Gradle project with a Java 21 toolchain gets JDK 21, and `./gradlew build` runs.

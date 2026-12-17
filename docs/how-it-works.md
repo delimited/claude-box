@@ -60,7 +60,9 @@ claude-box looks for the project's Dockerfile here, and uses the first it finds:
 2. `.claude-box/Dockerfile` inside the project folder, e.g.
    `~/code/my-project/.claude-box/Dockerfile`. Commit it with the project.
 
-With neither, the project uses the base as it is.
+With neither, the project uses the base as it is, unless it's a Java project: then
+Claude writes `.claude-box/Dockerfile` for it the first time it runs (see
+[A Dockerfile written for you](#a-dockerfile-written-for-you)).
 
 - **No registry.** The base only exists in Docker's local image store; nothing is
   pushed or pulled. So a project Dockerfile won't build on a machine without
@@ -75,6 +77,37 @@ With neither, the project uses the base as it is.
   prints a note when it spots one.
 - **Build context.** Each Dockerfile's own folder is its build context, so it can
   `COPY` files next to it. The rest of the project is never sent to Docker.
+
+## A Dockerfile written for you
+
+The first time you run a project that has Java build files (`pom.xml`, `mvnw`,
+`build.gradle`, `build.gradle.kts` or `gradlew`) but no `.claude-box/Dockerfile`,
+claude-box asks Claude to write one. This takes a minute or two, once. Claude reads
+the build files to pick the JDK version, uses the project's `mvnw` or `gradlew` if
+it has one, and installs Maven or Gradle only if it doesn't. The file starts
+`FROM claude-box-base` and only adds the toolchain.
+
+- **It's then the project's file.** claude-box adds a comment at the top saying where
+  it came from, and uses it as it is from then on. Review it, edit it and commit it.
+  To have it written again, delete it and run claude-box.
+- **What Claude can do while writing it.** It runs in the base image, with the project
+  mounted read-only and only the tools to read and search files. `.claude-user/` is
+  hidden from it. It replies with the file's text, and claude-box writes it. It
+  isn't saved in the project's Claude history.
+- **If it doesn't build**, Claude sees the build log and gets one try to fix it. If
+  that fails too, the file is kept as `.claude-box/Dockerfile.failed`, the project
+  uses the base for now, and the next run tries again. Set `CLAUDE_BOX_VERBOSE=1` to
+  see each attempt.
+- **When it happens:** `claude-box`, `shell` and `devcontainer`, without `-f`. It
+  needs a sign-in, from `claude-box login` or `CLAUDE_CODE_OAUTH_TOKEN`; without one,
+  claude-box says so and uses the base. Turn it off with `--no-generate`, or with
+  `CLAUDE_BOX_GENERATE=0` for every run.
+- **Not covered:** private Maven or Gradle repositories (`settings.xml`, tokens).
+  Claude only notes in the file that the project uses one; add what's needed
+  yourself, without putting secrets in the file.
+
+Other languages (Go, Rust, Python and so on) aren't recognised yet. Node needs
+nothing, since it's already in the base.
 
 ## Images and rebuilds
 
