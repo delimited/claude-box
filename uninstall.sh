@@ -18,7 +18,8 @@
 #   ~/.local/bin/claude-box
 #   the CLAUDE_PROJECTS line install.sh wrote to ~/.bashrc or ~/.zshenv
 #   $XDG_CONFIG_HOME/claude-box (default Dockerfile, sign-in token)
-#   Docker images claude-box-* and untagged ones labelled claude-box.project
+#   Docker images claude-box-* (claude-box-base included) and untagged ones
+#   labelled claude-box.project or claude-box.base
 #   VS Code dev containers made from .devcontainer/claude-box, and their images
 #   in projects under CLAUDE_PROJECTS, and any project an image names:
 #     .claude-user/, .claude-box/, .devcontainer/claude-box/, and the
@@ -92,8 +93,13 @@ if [[ -n $have_docker ]]; then
     fi
 
     mapfile -t images < <(
-        docker images --format '{{.Repository}}' --filter 'reference=claude-box-*' | sort -u
-        docker images -q --no-trunc --filter dangling=true --filter "label=$LABEL_KEY" | sort -u
+        # The base last, after the project images built on it
+        docker images --format '{{.Repository}}' --filter 'reference=claude-box-*' \
+            | grep -vx claude-box-base | sort -u || true
+        { docker images -q --no-trunc --filter dangling=true --filter "label=$LABEL_KEY"
+          docker images -q --no-trunc --filter dangling=true --filter label=claude-box.base
+        } | sort -u
+        docker images --format '{{.Repository}}' --filter reference=claude-box-base
     )
     # The project each image was built for, to find projects outside
     # CLAUDE_PROJECTS ('index' copes with images that have no labels)

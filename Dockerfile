@@ -1,3 +1,8 @@
+# The base image for every project. claude-box builds this file as
+# 'claude-box-base' at the start of each run, in Docker's local image store
+# (nothing is pushed or pulled). Add tools every project should have here.
+# For one project's tools, put a Dockerfile at .claude-box/Dockerfile in that
+# project, starting 'FROM claude-box-base'.
 FROM node:26-slim
 
 # Tools Claude Code leans on day to day. openssh-client is for git over SSH

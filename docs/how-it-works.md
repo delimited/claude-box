@@ -35,40 +35,67 @@ use its path instead, e.g. `claude-box ./update`.
 
 ## Which Dockerfile is used
 
-claude-box uses the first of these that exists:
+Every project builds on one **base image**, `claude-box-base`, which claude-box builds
+from `~/.config/claude-box/Dockerfile` at the start of each run. It holds Node, Claude
+Code, generic tools such as git and ripgrep, and the user and entrypoint setup. Edit
+that file to add a tool for every project: each one picks it up on its next run.
+
+To add tools for one project, give it its own Dockerfile that starts
+`FROM claude-box-base` and adds only what that project needs:
+
+```dockerfile
+FROM claude-box-base
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends maven \
+ && rm -rf /var/lib/apt/lists/*
+USER node
+```
+
+The base already sets the user, `WORKDIR`, `ENTRYPOINT` and Claude's environment, so
+don't repeat them. Do switch back to `USER node` after installing as root.
+
+claude-box looks for the project's Dockerfile here, and uses the first it finds:
 
 1. The one passed with `-f`, e.g. `claude-box -f ~/docker/Dockerfile my-project`.
 2. `.claude-box/Dockerfile` inside the project folder, e.g.
-   `~/code/my-project/.claude-box/Dockerfile`. Use this to add tools for one project,
-   and commit it with the project.
-3. `~/.config/claude-box/Dockerfile`, the default for every project. Edit it to change
-   every project.
+   `~/code/my-project/.claude-box/Dockerfile`. Commit it with the project.
 
-A project's own `Dockerfile` (at the top of the project) is never used, because it
-usually builds the project's app. If you set up a project before `.claude-box/`
-existed, move its claude-box `Dockerfile` to `.claude-box/Dockerfile`. The script
-prints a note when it spots one.
+With neither, the project uses the base as it is.
 
-The Dockerfile's own folder is the build context, so it can `COPY` files next to it.
-The rest of the project is never sent to Docker.
+- **No registry.** The base only exists in Docker's local image store; nothing is
+  pushed or pulled. So a project Dockerfile won't build on a machine without
+  claude-box, or with Docker's builder switched to a `docker-container` buildx
+  builder, which can't see local images. The default builder can.
+- **Older project Dockerfiles** that copy the whole default (starting `FROM node:…`)
+  still work unchanged, but don't get later changes to the base. Change them to
+  `FROM claude-box-base` and keep only the lines that project needs.
+- **A project's own `Dockerfile`** (at the top of the project) is never used, because
+  it usually builds the project's app. If you set up a project before `.claude-box/`
+  existed, move its claude-box `Dockerfile` to `.claude-box/Dockerfile`. The script
+  prints a note when it spots one.
+- **Build context.** Each Dockerfile's own folder is its build context, so it can
+  `COPY` files next to it. The rest of the project is never sent to Docker.
 
 ## Images and rebuilds
 
 - **Each project gets its own image**, named after the folder plus a hash of its
-  path. You can run several sessions on one project at once.
-- **The image rebuilds on every run.** With Docker's cache this takes a second or two
-  unless the Dockerfile has changed. The build output is hidden unless the build
-  fails. To see it, set `CLAUDE_BOX_VERBOSE=1`.
-- **`claude-box update my-project`** pulls the newest Node base image, reinstalls the
-  latest Claude Code and removes the project's previous image. It takes `-f` too.
-  Claude's own auto-updater is turned off in the default image, because it can't
-  update itself there.
-- **`claude-box list`** shows each image's project, size, age and running sessions. It
-  marks images whose project folder is gone, images built before claude-box labelled
-  them with their project, and untagged leftovers from earlier rebuilds.
-- **`claude-box clean my-project`** removes that project's image. It's rebuilt on the
-  next run. `claude-box clean` removes every claude-box image, after asking (`-y`
-  skips the question). `clean` removes only images. It skips any image a session is
+  path, built on `claude-box-base`. You can run several sessions on one project at
+  once.
+- **Images rebuild on every run**, the base first, then the project's. With Docker's
+  cache this takes a second or two unless a Dockerfile has changed. The build output
+  is hidden unless a build fails. To see it, set `CLAUDE_BOX_VERBOSE=1`.
+- **`claude-box update my-project`** rebuilds the base with the newest Node image and
+  the latest Claude Code, then rebuilds the project's image on it, and removes the
+  previous ones. It takes `-f` too. Claude's own auto-updater is turned off in the
+  base image, because it can't update itself there. Other projects pick up the new
+  base on their next run.
+- **`claude-box list`** shows each image's project, size, age and running sessions,
+  with the base on its own line. It marks images whose project folder is gone, images
+  built before claude-box labelled them with their project, and untagged leftovers
+  from earlier rebuilds.
+- **`claude-box clean my-project`** removes that project's image, and leaves the base
+  alone. It's rebuilt on the next run. `claude-box clean` removes every claude-box
+  image, the base included, after asking (`-y` skips the question). `clean` removes only images. It skips any image a session is
   using, and leaves `.claude-user/` folders alone. You can clean a project whose folder
   you've already deleted, by name or path.
 
@@ -137,7 +164,7 @@ Or set `CLAUDE_BOX_SSH_AGENT=1` to turn it on for every run (`0` turns it off).
   it's unlocked, locking it cuts the box off straight away. To be asked every time a
   key is used, turn on confirmation for it (in KeePassXC: **Require user confirmation
   when this key is used**).
-- **The image needs `ssh`.** The default image has it. If a project's own Dockerfile
+- **The image needs `ssh`.** The base image has it. If a project's own Dockerfile
   doesn't, claude-box says so; add `openssh-client`.
 - **A shell that joins a running session** gets whatever that session was started
   with. claude-box tells you if it has no agent.

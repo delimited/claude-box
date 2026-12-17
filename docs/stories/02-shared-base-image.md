@@ -80,19 +80,23 @@ of that.
 
 ## Acceptance criteria
 
-- [ ] Adding `jq` to `~/.config/claude-box/Dockerfile` makes it available in every
+Done. One change from the plan above: a project without its own Dockerfile gets a
+one-line `FROM claude-box-base` image rather than a second tag on the base. A tag
+can't carry the project's label, which `list`, `clean` and `shell` rely on.
+
+- [x] Adding `jq` to `~/.config/claude-box/Dockerfile` makes it available in every
       project on that project's next run, without changing any project files.
-- [ ] A project with a five-line `.claude-box/Dockerfile` starting
+- [x] A project with a five-line `.claude-box/Dockerfile` starting
       `FROM claude-box-base` builds and runs, as your UID, with Claude starting as
       usual.
-- [ ] A project with no `.claude-box/Dockerfile` works exactly as today.
-- [ ] An existing `.claude-box/Dockerfile` that copies the whole default still builds.
-- [ ] `claude-box update my-project` picks up the latest Claude Code in both the base
+- [x] A project with no `.claude-box/Dockerfile` works exactly as today.
+- [x] An existing `.claude-box/Dockerfile` that copies the whole default still builds.
+- [x] `claude-box update my-project` picks up the latest Claude Code in both the base
       and the project image, and doesn't try to pull `claude-box-base`.
-- [ ] On a machine with no `claude-box-base` yet (after `clean`), the first run
+- [x] On a machine with no `claude-box-base` yet (after `clean`), the first run
       builds it with no extra step.
-- [ ] `list` shows the base; `clean` with no project removes it after asking.
-- [ ] `devcontainer` and `shell` work for projects with and without their own file.
+- [x] `list` shows the base; `clean` with no project removes it after asking.
+- [x] `devcontainer` and `shell` work for projects with and without their own file.
 
 ## Depends on
 
